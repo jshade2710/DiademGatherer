@@ -57,6 +57,12 @@ public class Configuration : IPluginConfiguration
     // the UI says so next to this field.
     public string AutoHookPreset { get; set; } = "Diadem Sweatfish";
 
+    // Fish grow wary of a fisher who never moves, and the bite rate falls off.
+    // Shifting a few yalms resets it. Measured at roughly 45 minutes in the
+    // Diadem, which is three shuffles inside one 150-minute instance.
+    public int  FishRepositionMinutes { get; set; } = 45;
+    public bool FishReposition        { get; set; } = true;
+
     // Normally the hole's world position comes from the game's own FishingSpot
     // sheet. This is the override for when that lookup can't find it (a renamed
     // place name on a non-English client, or a sheet shape we didn't expect):

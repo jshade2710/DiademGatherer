@@ -67,8 +67,32 @@ public sealed partial class RouteManager
     private DateTime _fishCountAt = DateTime.MinValue;
     private static readonly TimeSpan FishCountInterval = TimeSpan.FromSeconds(1);
 
+    // Wariness shuffle. _fishStand is where we actually stand; _fishSpot stays
+    // the hole as resolved, so a bad shift can always fall back to it.
+    private Vector3? _fishStand;
+    private int      _fishStandIndex;
+    private int      _fishRepositions;
+    private DateTime _fishSettledAt = DateTime.MinValue;
+
+    // How long to give a shifted stand point before deciding it's outside the
+    // hole. Short: we're already standing on it, so this is just settle time.
+    private static readonly TimeSpan FishShiftGiveUp = TimeSpan.FromSeconds(6);
+
+    // Under this, walk. Mounting and flying to shuffle three yalms along a
+    // ledge would be both slower than walking and unmistakably mechanical.
+    private const float FishWalkUnder = 15f;
+
     public bool IsFishing  => _state is BotState.FishingApproach or BotState.FishingActive;
     public int  FishCaught => _fishCaught;
+
+    // For the UI: which stand point we're on and how long until the next shuffle.
+    public int FishStandIndex  => _fishStandIndex;
+    public int FishRepositions => _fishRepositions;
+
+    public TimeSpan? FishUntilShift
+        => !_config.FishReposition || _fishSettledAt == DateTime.MinValue
+            ? null
+            : TimeSpan.FromMinutes(_config.FishRepositionMinutes) - (DateTime.UtcNow - _fishSettledAt);
 
     // The hole this run is actually working while running, and the configured
     // one otherwise — so changing the dropdown mid-run can't make the status
@@ -97,6 +121,13 @@ public sealed partial class RouteManager
         _fishNavIssued     = false;
         _fishLandPressAt   = DateTime.MinValue;
         _fishKicks         = 0;
+
+        // A fresh instance is fresh fish, so the wariness ring resets to the
+        // hole itself rather than carrying a shift across the reinstance.
+        _fishStandIndex    = 0;
+        _fishStand         = null;
+        _fishSettledAt     = DateTime.MinValue;
+        _fishRepositions   = 0;
         _fishKickAt        = DateTime.MinValue;
         _fishLineLastOut   = DateTime.MinValue;
         _jumpAttempts      = 0;
@@ -186,6 +217,58 @@ public sealed partial class RouteManager
         return snapped;
     }
 
+    // ── Standing positions ─────────────────────────────────────────────────────
+
+    // Fish grow wary of a fisher who parks in one place, and the bite rate drops
+    // off after roughly three quarters of an hour. Shifting a few yalms resets
+    // it, so instead of one spot we keep a small ring of them around the hole
+    // and step to the next one when the clock says to.
+    //
+    // A ring rather than a random jitter: it's deterministic, so a bad position
+    // shows up in the log as the same index every time rather than as an
+    // occasional mystery, and stepping round a hole is also what a person
+    // shuffling along a ledge actually looks like.
+    private static readonly (float X, float Z)[] StandRing =
+    {
+        ( 0f,    0f   ),   // 0 — the hole itself, always the known-good one
+        ( 3.5f,  0f   ),
+        ( 0f,    3.5f ),
+        (-3.5f,  0f   ),
+        ( 0f,   -3.5f ),
+    };
+
+    private Vector3 StandPoint(int index)
+    {
+        var baseSpot = _fishSpot!.Value;
+        if (index <= 0) return baseSpot;
+
+        var (dx, dz) = StandRing[index % StandRing.Length];
+        var want = new Vector3(baseSpot.X + dx, baseSpot.Y, baseSpot.Z + dz);
+
+        // Snap it, or we could be aiming at thin air just off the ledge. A tight
+        // vertical extent here, unlike the initial resolve: we already know the
+        // hole's altitude and only want mesh at roughly that height.
+        return _nav.NearestPoint(want, 3f, 5f) ?? baseSpot;
+    }
+
+    // Step to the next position in the ring. Called on the wariness clock, and
+    // also as the recovery when a shifted position turns out not to be castable.
+    private void ShiftStandPoint(string why)
+    {
+        _fishStandIndex = (_fishStandIndex + 1) % StandRing.Length;
+        _fishStand      = StandPoint(_fishStandIndex);
+        _fishRepositions++;
+
+        StopAutoHook(why);
+        _fishApproachSince = DateTime.UtcNow;
+        _fishNavIssued     = false;
+
+        Plugin.Log.Information(
+            $"[DiademGatherer] {why} — shifting to stand point {_fishStandIndex} " +
+            $"<{_fishStand.Value.X:F1}, {_fishStand.Value.Y:F1}, {_fishStand.Value.Z:F1}>.");
+        SetState(BotState.FishingApproach);
+    }
+
     // ── Approach ───────────────────────────────────────────────────────────────
 
     private void HandleFishingApproach()
@@ -207,10 +290,14 @@ public sealed partial class RouteManager
         _fishSpot ??= ResolveFishingSpot(_fishHole);
         if (_fishSpot == null) { Stop(); return; }
 
+        // Where we're actually aiming: the hole, shifted by however many times
+        // we've had to shuffle off the fish's radar. Index 0 is the hole itself.
+        _fishStand ??= StandPoint(_fishStandIndex);
+
         var player = Plugin.ObjectTable.LocalPlayer;
         if (player == null) return;
 
-        var spot = _fishSpot.Value;
+        var spot = _fishStand.Value;
         var hSep = Vector2.Distance(new Vector2(spot.X, spot.Z),
                                     new Vector2(player.Position.X, player.Position.Z));
         var vSep = MathF.Abs(spot.Y - player.Position.Y);
@@ -240,6 +327,25 @@ public sealed partial class RouteManager
             return;
         }
 
+        // Standing on a shifted point that won't let us cast means the ring put
+        // us just outside the hole. Fall back to the hole itself rather than
+        // burning the full timeout — index 0 is known good, because we fished
+        // from it before we ever shifted.
+        if (_fishStandIndex != 0
+            && !mounted && !inFlight
+            && hSep <= FishArriveH && vSep <= FishArriveV
+            && !CanCastLine()
+            && DateTime.UtcNow - _fishApproachSince > FishShiftGiveUp)
+        {
+            Plugin.Log.Warning($"[DiademGatherer] Stand point {_fishStandIndex} isn't inside " +
+                               $"{_fishHole.SpotName} — falling back to the hole itself.");
+            _fishStandIndex    = 0;
+            _fishStand         = StandPoint(0);
+            _fishApproachSince = DateTime.UtcNow;
+            _fishNavIssued     = false;
+            return;
+        }
+
         if (DateTime.UtcNow - _fishApproachSince > FishApproachTimeout)
         {
             _nav.Stop();
@@ -251,10 +357,18 @@ public sealed partial class RouteManager
             return;
         }
 
-        // Far away → fly. Mount and get airborne first, exactly as the route
-        // legs do, so we never ground-run across the Diadem.
         if (hSep > FishArriveH || vSep > FishArriveV)
         {
+            // A few yalms on foot — the wariness shuffle, or a small correction.
+            // Flying this would mean mount, jump, fly three yalms, dismount.
+            if (!mounted && hSep <= FishWalkUnder && vSep <= FishArriveV + 2f)
+            {
+                if (!_nav.IsBusy()) _nav.MoveCloseTo(spot, fly: false, range: 1f);
+                return;
+            }
+
+            // Anything further → fly, exactly as the route legs do, so we never
+            // ground-run across the Diadem.
             if (!EnsureAirborne()) return;
 
             if (!_fishNavIssued)
@@ -348,6 +462,7 @@ public sealed partial class RouteManager
         _fishNavIssued   = false;
         _fishLineLastOut = DateTime.UtcNow;   // grace period before the first kick
         _fishKicks       = 0;
+        _fishSettledAt   = DateTime.UtcNow;   // the wariness clock starts here
 
         if (!_autoHook.IsAvailable)
         {
@@ -409,15 +524,32 @@ public sealed partial class RouteManager
             return;
         }
 
+        // Fish grow wary of a fisher who never moves and the bite rate falls
+        // away; a few yalms resets it. Timed rather than detected — the tell is
+        // a slow decline in bites, which is indistinguishable from a GP drought
+        // until long after it has cost us.
+        //
+        // The clock is set in EnterFishingActive, so it measures time settled in
+        // THIS spot: a reinstance, a drift recovery or a manual re-approach all
+        // restart it, which is what we want, since each of those involved
+        // actually moving.
+        if (_config.FishReposition
+            && _fishSettledAt != DateTime.MinValue
+            && DateTime.UtcNow - _fishSettledAt >= TimeSpan.FromMinutes(_config.FishRepositionMinutes))
+        {
+            ShiftStandPoint($"fished here {_config.FishRepositionMinutes} min, fish are wary");
+            return;
+        }
+
         // Did something move us out of the hole? Judge that by POSITION, not by
         // whether Cast is currently usable: the game refuses Cast while a line
         // is out, during the reel, and through the catch animation, so a
         // castability test here would bounce us out mid-cycle every single cast.
         // Distance from the spot can't false-positive that way.
         var player = Plugin.ObjectTable.LocalPlayer;
-        if (player != null && _fishSpot != null)
+        if (player != null && _fishStand != null)
         {
-            var spot = _fishSpot.Value;
+            var spot = _fishStand.Value;
             var drift = Vector2.Distance(new Vector2(spot.X, spot.Z),
                                          new Vector2(player.Position.X, player.Position.Z));
             if (drift > FishDriftLimit || Plugin.Condition[ConditionFlag.Mounted])

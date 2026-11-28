@@ -195,6 +195,17 @@ public sealed class MainWindow : Window
         ImGui.TextDisabled($"{hole.SpotName} · {hole.PointsEach} pts each · {hole.Tug}");
         ImGui.TextDisabled($"bites {hole.BiteWindow} · bait {hole.Bait}");
 
+        Toggle("Move when the fish grow wary", () => Cfg.FishReposition, v => Cfg.FishReposition = v,
+            "Fish stop biting as readily for a fisher who never moves. Shuffle a few yalms around the "
+            + "hole on a timer to reset it.");
+        if (Cfg.FishReposition)
+        {
+            int mins = Cfg.FishRepositionMinutes;
+            if (ImGui.SliderInt("Move after (min)##fwary", ref mins, 10, 90)) Cfg.FishRepositionMinutes = mins;
+            if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Observed at about 45 minutes in the Diadem.");
+        }
+
         var preset = Cfg.AutoHookPreset;
         if (ImGui.InputText("AutoHook preset##fpreset", ref preset, 128))
             Cfg.AutoHookPreset = preset;
@@ -303,6 +314,16 @@ public sealed class MainWindow : Window
                 ImGui.TextColored(Green, "AutoHook is driving");
             else
                 ImGui.TextColored(Amber, "approaching the hole");
+
+            // The wariness shuffle: which spot we're on, and when we next move.
+            ImGui.TextColored(Gray, "Spot");
+            ImGui.SameLine(90);
+            var until = Mgr.FishUntilShift;
+            var where = Mgr.FishStandIndex == 0 ? "the hole" : $"shift {Mgr.FishStandIndex}";
+            if (until is { } u && u > TimeSpan.Zero)
+                ImGui.TextUnformatted($"{where} · moving in {(int)u.TotalMinutes}m{u.Seconds:D2}s");
+            else
+                ImGui.TextUnformatted(where);
         }
 
         if (Mgr.CurrentState == BotState.FlyingToNode && !Mgr.NavReady)
