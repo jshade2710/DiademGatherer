@@ -70,6 +70,7 @@ public sealed partial class RouteManager
     // Wariness shuffle. _fishStand is where we actually stand; _fishSpot stays
     // the hole as resolved, so a bad shift can always fall back to it.
     private Vector3? _fishStand;
+    private Vector3? _fishShiftFrom;   // set during a shuffle; null otherwise
     private int      _fishStandIndex;
     private int      _fishRepositions;
     private DateTime _fishSettledAt = DateTime.MinValue;
@@ -78,6 +79,9 @@ public sealed partial class RouteManager
     // hole. Short: we're already standing on it, so this is just settle time.
     private static readonly TimeSpan FishShiftGiveUp = TimeSpan.FromSeconds(6);
 
+    // How long to try to move off the old spot before writing the shuffle off.
+    private static readonly TimeSpan FishShiftAbandon = TimeSpan.FromSeconds(20);
+
     // Under this, walk. Mounting and flying to shuffle three yalms along a
     // ledge would be both slower than walking and unmistakably mechanical.
     private const float FishWalkUnder = 30f;
@@ -85,6 +89,11 @@ public sealed partial class RouteManager
     // Minimum time settled before a drift check may bail out again. Guards
     // against any arrived/moved-out disagreement becoming a frame-rate loop.
     private static readonly TimeSpan FishMinDwell = TimeSpan.FromSeconds(5);
+
+    // How far a wariness shuffle must actually carry us before it counts.
+    // The point of the shuffle is the movement, not the arrival, so this is
+    // asserted directly rather than inferred from being near the new target.
+    private const float FishShiftMinMoved = 2.5f;
 
     public bool IsFishing  => _state is BotState.FishingApproach or BotState.FishingActive;
     public int  FishCaught => _fishCaught;
@@ -130,6 +139,7 @@ public sealed partial class RouteManager
         // hole itself rather than carrying a shift across the reinstance.
         _fishStandIndex    = 0;
         _fishStand         = null;
+        _fishShiftFrom     = null;
         _fishSettledAt     = DateTime.MinValue;
         _fishRepositions   = 0;
         _fishKickAt        = DateTime.MinValue;
@@ -266,6 +276,13 @@ public sealed partial class RouteManager
         _fishStand      = StandPoint(_fishStandIndex);
         _fishRepositions++;
 
+        // Remember where we're moving FROM, so arrival can insist we actually
+        // went somewhere. Without this the shuffle silently no-ops: /ahoff
+        // doesn't reel in, so the line is still out, ConditionFlag.Fishing is
+        // still true, and arrival fired 14ms later at h=3.5 having moved zero
+        // yalms — resetting the clock without resetting the fish.
+        _fishShiftFrom = Plugin.ObjectTable.LocalPlayer?.Position;
+
         StopAutoHook(why);
         _fishApproachSince = DateTime.UtcNow;
         _fishNavIssued     = false;
@@ -334,10 +351,34 @@ public sealed partial class RouteManager
         // rate, spraying /ahoff + /ahon + /ahstart at AutoHook ~33 times a
         // second until the run was stopped by hand.
         var inPosition = hSep <= FishArriveH && vSep <= FishArriveV;
-        if (!mounted && !inFlight && inPosition
+
+        // Mid-shuffle, "in position" is not enough — we must have genuinely
+        // left where we started, or the shuffle achieved nothing.
+        var movedEnough = _fishShiftFrom is not { } from
+                       || Vector2.Distance(new Vector2(from.X, from.Z),
+                                           new Vector2(player.Position.X, player.Position.Z))
+                          >= FishShiftMinMoved;
+
+        if (!mounted && !inFlight && inPosition && movedEnough
             && (CanCastLine() || Plugin.Condition[ConditionFlag.Fishing]))
         {
+            _fishShiftFrom = null;
             EnterFishingActive();
+            return;
+        }
+
+        // A shuffle that can't get us moving is a shuffle we give up on. Losing
+        // one reposition is a far smaller cost than letting the approach time
+        // out and stop a run that was otherwise fishing perfectly well.
+        if (_fishShiftFrom != null && !movedEnough
+            && DateTime.UtcNow - _fishApproachSince > FishShiftAbandon)
+        {
+            Plugin.Log.Warning($"[DiademGatherer] Couldn't move off the old spot in " +
+                               $"{FishShiftAbandon.TotalSeconds:F0}s — abandoning this shuffle and " +
+                               "carrying on fishing where we are.");
+            _fishShiftFrom  = null;
+            _fishStandIndex = _fishStandIndex == 0 ? 0 : _fishStandIndex - 1;
+            _fishStand      = StandPoint(_fishStandIndex);
             return;
         }
 
