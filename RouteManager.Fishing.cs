@@ -416,9 +416,35 @@ public sealed partial class RouteManager
         {
             // A few yalms on foot — the wariness shuffle, or a small correction.
             // Flying this would mean mount, jump, fly three yalms, dismount.
+            //
+            // Issued ONCE, exactly as the gathering approach does. Re-deciding
+            // every tick re-issues the pathfind each frame, which cancels and
+            // restarts it before the character takes a step: a 45-minute
+            // shuffle sat at h=4.6 for a full twenty seconds without moving a
+            // single yalm, because every frame threw away the previous frame's
+            // path. RouteManager.NativeGather.cs warns about this in so many
+            // words and I walked straight into it.
             if (!mounted && hSep <= FishWalkUnder && vSep <= FishArriveV + 2f)
             {
-                if (!_nav.IsBusy()) _nav.MoveCloseTo(spot, fly: false, range: 1f);
+                if (!_fishNavIssued)
+                {
+                    var ok = _nav.MoveCloseTo(spot, fly: false, range: 1f);
+                    Plugin.Log.Information(
+                        $"[DiademGatherer] Walking to <{spot.X:F1}, {spot.Y:F1}, {spot.Z:F1}> " +
+                        $"({hSep:F1}y away) — vnavmesh {(ok ? "accepted" : "REFUSED")}.");
+                    if (ok) _fishNavIssued = true;
+                    else    _retryAt = DateTime.UtcNow + MoveRetryDelay;
+                    return;
+                }
+
+                // Path finished and we're still short — re-arm, but on a delay,
+                // so a route that completes without moving us can't become the
+                // same every-frame thrash by another name.
+                if (!_nav.IsBusy())
+                {
+                    _fishNavIssued = false;
+                    _retryAt       = DateTime.UtcNow + MoveRetryDelay;
+                }
                 return;
             }
 
@@ -461,8 +487,18 @@ public sealed partial class RouteManager
         }
 
         // Standing in the right place, but the game still won't let us cast —
-        // we're on the rim rather than in the disc. Walk the last stretch.
-        if (!_nav.IsBusy()) _nav.MoveCloseTo(spot, fly: false, range: 0.5f);
+        // we're on the rim rather than in the disc. Walk the last stretch,
+        // issuing once for the same reason as above.
+        if (!_fishNavIssued)
+        {
+            if (_nav.MoveCloseTo(spot, fly: false, range: 0.5f)) _fishNavIssued = true;
+            else _retryAt = DateTime.UtcNow + MoveRetryDelay;
+        }
+        else if (!_nav.IsBusy())
+        {
+            _fishNavIssued = false;
+            _retryAt       = DateTime.UtcNow + MoveRetryDelay;
+        }
     }
 
     // Mount + take off, the same shape HandleFlyingToNode uses. Returns true
