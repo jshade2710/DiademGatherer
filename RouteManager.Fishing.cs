@@ -80,7 +80,11 @@ public sealed partial class RouteManager
 
     // Under this, walk. Mounting and flying to shuffle three yalms along a
     // ledge would be both slower than walking and unmistakably mechanical.
-    private const float FishWalkUnder = 15f;
+    private const float FishWalkUnder = 30f;
+
+    // Minimum time settled before a drift check may bail out again. Guards
+    // against any arrived/moved-out disagreement becoming a frame-rate loop.
+    private static readonly TimeSpan FishMinDwell = TimeSpan.FromSeconds(5);
 
     public bool IsFishing  => _state is BotState.FishingApproach or BotState.FishingActive;
     public int  FishCaught => _fishCaught;
@@ -230,12 +234,15 @@ public sealed partial class RouteManager
     // shuffling along a ledge actually looks like.
     private static readonly (float X, float Z)[] StandRing =
     {
-        ( 0f,    0f   ),   // 0 — the hole itself, always the known-good one
-        ( 3.5f,  0f   ),
-        ( 0f,    3.5f ),
-        (-3.5f,  0f   ),
-        ( 0f,   -3.5f ),
+        ( 0f,  0f ),   // 0 — the hole itself, always the known-good one
+        ( 5f,  0f ),
+        ( 0f,  5f ),
+        (-5f,  0f ),
+        ( 0f, -5f ),
     };
+    // The offset has to clear FishArriveH comfortably, or a "shift" could land
+    // inside arrival tolerance of where we already stand and move us nowhere —
+    // which would reset the clock without resetting the fish.
 
     private Vector3 StandPoint(int index)
     {
@@ -313,15 +320,22 @@ public sealed partial class RouteManager
             _fishLogAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);
         }
 
-        // The authoritative "am I in the hole" test is whether the game will let
-        // us Cast — position is just how we get there.
+        // Arrived = standing in position AND able to fish from it.
         //
-        // "...or a line is already out" matters more than it looks: AutoHook may
-        // well be enabled globally when we arrive, in which case it starts
-        // fishing by itself the instant we touch down. Cast is then refused for
-        // the obvious reason, and testing castability alone would strand us here
-        // until the two-minute timeout while the character fished happily.
-        if (!mounted && !inFlight && (CanCastLine() || Plugin.Condition[ConditionFlag.Fishing]))
+        // "...or a line is already out" covers AutoHook being enabled globally
+        // and starting by itself the instant we touch down; Cast is then refused
+        // for the obvious reason, and testing castability alone would strand us
+        // here until the timeout while the character fished happily.
+        //
+        // BOTH halves are gated on position, and that gate is load-bearing.
+        // Without it this clause fires wherever a line happens to be out — and
+        // the drift check in FishingActive then immediately says "you're 17
+        // yalms from the spot, go back". The two guards flip-flopped at frame
+        // rate, spraying /ahoff + /ahon + /ahstart at AutoHook ~33 times a
+        // second until the run was stopped by hand.
+        var inPosition = hSep <= FishArriveH && vSep <= FishArriveV;
+        if (!mounted && !inFlight && inPosition
+            && (CanCastLine() || Plugin.Condition[ConditionFlag.Fishing]))
         {
             EnterFishingActive();
             return;
@@ -546,17 +560,31 @@ public sealed partial class RouteManager
         // is out, during the reel, and through the catch animation, so a
         // castability test here would bounce us out mid-cycle every single cast.
         // Distance from the spot can't false-positive that way.
+        // Minimum dwell before we'll consider bailing out again. This is a
+        // structural backstop, not a tuning knob: any future disagreement
+        // between "arrived" and "moved out" degrades into a slow retry instead
+        // of a frame-rate loop that hammers another plugin with commands.
+        var settled = _fishSettledAt != DateTime.MinValue
+                   && DateTime.UtcNow - _fishSettledAt > FishMinDwell;
+
         var player = Plugin.ObjectTable.LocalPlayer;
-        if (player != null && _fishStand != null)
+        if (settled && player != null && _fishStand != null)
         {
             var spot = _fishStand.Value;
             var drift = Vector2.Distance(new Vector2(spot.X, spot.Z),
                                          new Vector2(player.Position.X, player.Position.Z));
-            if (drift > FishDriftLimit || Plugin.Condition[ConditionFlag.Mounted])
+
+            // Every one of these has to hold. Being mounted is on its own
+            // conclusive, but distance alone is not: the resolved spot can sit
+            // several yalms off the part of the hole we actually fish from, and
+            // if we can still cast — or already have a line out — then we have
+            // not been moved anywhere that matters.
+            var cannotFish = !Plugin.Condition[ConditionFlag.Fishing] && !CanCastLine();
+            if (Plugin.Condition[ConditionFlag.Mounted] || (cannotFish && drift > FishDriftLimit))
             {
                 Plugin.Log.Warning($"[DiademGatherer] Moved out of {_fishHole.SpotName} " +
-                                   $"(drift {drift:F1}y, mounted={Plugin.Condition[ConditionFlag.Mounted]}) " +
-                                   "— re-approaching.");
+                                   $"(drift {drift:F1}y, mounted={Plugin.Condition[ConditionFlag.Mounted]}, " +
+                                   $"castable={CanCastLine()}) — re-approaching.");
                 StopAutoHook("out of the hole");
                 _fishApproachSince = DateTime.UtcNow;
                 _fishNavIssued     = false;

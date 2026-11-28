@@ -3,7 +3,7 @@
   <PropertyGroup>
     <Authors>Iam Batman</Authors>
     <Company></Company>
-    <Version>0.2.1.0</Version>
+    <Version>0.2.2.0</Version>
     <Description>Automated Diadem gathering and fishing for vnavmesh + AutoHook.</Description>
     <AssemblyName>DiademGatherer</AssemblyName>
     <RootNamespace>DiademGatherer</RootNamespace>
