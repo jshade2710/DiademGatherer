@@ -166,6 +166,7 @@ public sealed partial class RouteManager
         _fishApproachTries = 1;
         _fishLandedAt      = DateTime.MinValue;
         _fishWasAirborne   = false;
+        _fishWater         = null;      // hole may have changed in the dropdown
         ResetFishApproach();
 
         // A fresh instance is fresh fish, so the wariness ring resets to the
@@ -776,10 +777,156 @@ public sealed partial class RouteManager
         // the one ordering that can leave AutoHook fishing the previous preset.
         _autoHook.SelectPreset(_config.AutoHookPreset);
         _autoHook.Enable();
-        _autoHook.StartFishing();
         _autoHookOn = true;
 
+        // But NOT /ahstart yet. Castable flips true while vnavmesh is still
+        // sliding us the last yalm into place, and a cast while moving is
+        // refused — "[AutoHook] You can't cast right now", then nothing, because
+        // AutoHook doesn't retry and our only retry was 30s away. Give the
+        // character a beat to stand still; HandleFishStart takes it from there.
+        _fishLineSeen   = false;
+        _fishStartSent  = false;
+        _fishStartTries = 0;
+        _fishInching    = false;
+        _fishStartAt    = DateTime.UtcNow + FishStartSettle;
+
         SetState(BotState.FishingActive);
+    }
+
+    // ── Getting the first line in ──────────────────────────────────────────────
+
+    // A start that hasn't put a line in the water within this long didn't take.
+    // A cast shows ConditionFlag.Fishing within a fraction of a second, so this
+    // is generous; it just has to be much shorter than the 30s idle watchdog.
+    private static readonly TimeSpan FishStartSettle  = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan FishStartVerify  = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan FishInchTimeout  = TimeSpan.FromSeconds(4);
+    private const float FishInchStep    = 1.5f;
+    private const int   MaxFishStartTries = 6;
+
+    private bool     _fishLineSeen;
+    private bool     _fishStartSent;
+    private DateTime _fishStartAt     = DateTime.MinValue;
+    private DateTime _fishStartSentAt = DateTime.MinValue;
+    private int      _fishStartTries;
+    private bool     _fishInching;
+    private DateTime _fishInchIssuedAt = DateTime.MinValue;
+    private Vector2? _fishWater;          // the hole's centre, from the sheet
+
+    // Until the first line of a stay is in the water, start it ourselves and
+    // check it took. If it didn't, step a little toward the water and try again:
+    // the recorded spot (or where the walk-in stopped) can sit just short of the
+    // edge, which is the "inch up a bit to start" you'd otherwise do by hand.
+    private void HandleFishStart()
+    {
+        var now = DateTime.UtcNow;
+
+        if (_fishInching)
+        {
+            if (_nav.IsBusy() && now - _fishInchIssuedAt < FishInchTimeout) return;
+            if (_nav.IsBusy()) _nav.Stop();
+            _fishInching = false;
+            _fishStartAt = now + FishStartSettle;   // stand still before casting
+            return;
+        }
+
+        if (now < _fishStartAt) return;
+
+        if (_fishStartSent)
+        {
+            if (now - _fishStartSentAt < FishStartVerify) return;   // still waiting
+
+            _fishStartSent = false;
+            _fishStartTries++;
+            if (_fishStartTries >= MaxFishStartTries)
+            {
+                Plugin.ChatGui.PrintError(
+                    $"[DiademGatherer] AutoHook wouldn't start fishing after {MaxFishStartTries} tries, " +
+                    "including stepping toward the water. Stand where you can cast and record that " +
+                    "spot, or check the preset. Stopping.");
+                Stop();
+                return;
+            }
+
+            // First retry: just try again — the usual cause is that we were
+            // still moving. After that, move.
+            if (_fishStartTries == 1)
+            {
+                Plugin.Log.Information("[DiademGatherer] No line after /ahstart — retrying once in place.");
+                _fishStartAt = now + FishStartSettle;
+                return;
+            }
+
+            InchTowardWater();
+            return;
+        }
+
+        Plugin.Log.Information($"[DiademGatherer] Starting AutoHook (try {_fishStartTries + 1}).");
+        _autoHook.Enable();          // cheap, and covers the user toggling it off
+        _autoHook.StartFishing();
+        _fishStartSent   = true;
+        _fishStartSentAt = now;
+    }
+
+    private void InchTowardWater()
+    {
+        var me = Plugin.ObjectTable.LocalPlayer?.Position;
+        if (me == null) { _fishStartAt = DateTime.UtcNow + FishStartSettle; return; }
+        var here = me.Value;
+
+        _fishWater ??= SheetHolePosition(_fishHole);
+
+        Vector2 dir;
+        if (_fishWater is { } w && Vector2.Distance(w, new Vector2(here.X, here.Z)) > 0.5f)
+        {
+            dir = Vector2.Normalize(w - new Vector2(here.X, here.Z));
+        }
+        else
+        {
+            // No idea where the water is — try a different heading each time
+            // rather than walking the same wrong way twice.
+            var a = _fishStartTries * MathF.PI / 2f;
+            dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+        }
+
+        var want   = new Vector3(here.X + dir.X * FishInchStep, here.Y, here.Z + dir.Y * FishInchStep);
+        var target = _nav.NearestPoint(want, FishInchStep, 3f) ?? want;
+
+        Plugin.Log.Information(
+            $"[DiademGatherer] Still no line (try {_fishStartTries}) — stepping " +
+            $"{Vector3.Distance(here, target):F1}y toward the water to <{target.X:F1}, {target.Y:F1}, {target.Z:F1}>.");
+
+        if (_nav.MoveCloseTo(target, fly: false, range: 0.3f))
+        {
+            _fishInching      = true;
+            _fishInchIssuedAt = DateTime.UtcNow;
+        }
+        else
+        {
+            _fishStartAt = DateTime.UtcNow + FishStartSettle;
+        }
+    }
+
+    // The hole's own position from the FishingSpot sheet, independent of any
+    // recorded override — the recorded spot is where to STAND, this is roughly
+    // where the water is, which is the direction to inch in.
+    private static Vector2? SheetHolePosition(DiademData.FishingHole hole)
+    {
+        try
+        {
+            foreach (var row in Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.FishingSpot>())
+            {
+                if (row.TerritoryType.RowId != DiademData.DiademTerritoryId) continue;
+                var name = row.PlaceName.ValueNullable?.Name.ExtractText();
+                if (string.Equals(name, hole.SpotName, StringComparison.OrdinalIgnoreCase))
+                    return new Vector2(row.X, row.Z);
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug($"[DiademGatherer] FishingSpot sheet read failed: {ex.Message}");
+        }
+        return null;
     }
 
     private void HandleFishingActive()
@@ -817,6 +964,28 @@ public sealed partial class RouteManager
             StopAutoHook("reinstancing");
             BeginReinstance("instance timer");
             return;
+        }
+
+        // Until a line has actually gone in this stay, the start is ours to
+        // drive and verify. The drift / idle / shuffle checks below all assume
+        // fishing is underway, and the idle one's 30s is far too slow for this.
+        if (!_fishLineSeen)
+        {
+            if (Plugin.Condition[ConditionFlag.Fishing])
+            {
+                _fishLineSeen    = true;
+                _fishLineLastOut = DateTime.UtcNow;
+                _fishSettledAt   = DateTime.UtcNow;   // wariness clock from the first cast
+                if (_fishInching && _nav.IsBusy()) _nav.Stop();
+                _fishInching = false;
+                Plugin.Log.Information($"[DiademGatherer] Line in the water" +
+                    (_fishStartTries > 0 ? $" after {_fishStartTries + 1} tries." : "."));
+            }
+            else
+            {
+                HandleFishStart();
+                return;
+            }
         }
 
         // Fish grow wary of a fisher who never moves and the bite rate falls
