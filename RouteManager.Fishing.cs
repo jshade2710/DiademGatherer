@@ -90,6 +90,7 @@ public sealed partial class RouteManager
     private int      _fishApproachTries;
     private bool     _fishWasAirborne;    // for spotting the touch-down
     private DateTime _fishLandedAt    = DateTime.MinValue;
+    private DateTime _fishInPosSince  = DateTime.MinValue;    private static readonly TimeSpan FishOnSpotGrace = TimeSpan.FromSeconds(2);
 
     private bool     _autoHookOn;
     private DateTime _fishLineLastOut = DateTime.MinValue;
@@ -106,10 +107,6 @@ public sealed partial class RouteManager
     private int      _fishStandIndex;
     private int      _fishRepositions;
     private DateTime _fishSettledAt = DateTime.MinValue;
-
-    // How long to give a shifted stand point before deciding it's outside the
-    // hole. Short: we're already standing on it, so this is just settle time.
-    private static readonly TimeSpan FishShiftGiveUp = TimeSpan.FromSeconds(6);
 
     // How long to try to move off the old spot before writing the shuffle off.
     private static readonly TimeSpan FishShiftAbandon = TimeSpan.FromSeconds(20);
@@ -442,10 +439,29 @@ public sealed partial class RouteManager
         // on foot, so a shuffle isn't delayed by a landing that never happened.
         var landed = DateTime.UtcNow - _fishLandedAt >= FishLandingSettle;
 
-        if (!mounted && !inFlight && inPosition && movedEnough && landed
-            && (CanCastLine() || Plugin.Condition[ConditionFlag.Fishing]))
+        // Standing on the spot but the game won't offer Cast yet: hand over
+        // anyway after a moment. Every stand point is a place the player has
+        // fished from (recorded, or the hole itself), so "can't cast here" means
+        // "a step short of the edge", and HandleFishStart's retry-and-inch-toward-
+        // the-water deals with exactly that. The old answer — give up on the
+        // spot and walk back to the main one — turned every shuffle into a
+        // round trip.
+        if (!mounted && !inFlight && inPosition)
         {
-            _fishShiftFrom = null;
+            if (_fishInPosSince == DateTime.MinValue) _fishInPosSince = DateTime.UtcNow;
+        }
+        else
+        {
+            _fishInPosSince = DateTime.MinValue;
+        }
+        var waitedOnSpot = _fishInPosSince != DateTime.MinValue
+                        && DateTime.UtcNow - _fishInPosSince >= FishOnSpotGrace;
+
+        if (!mounted && !inFlight && inPosition && movedEnough && landed
+            && (CanCastLine() || Plugin.Condition[ConditionFlag.Fishing] || waitedOnSpot))
+        {
+            _fishShiftFrom  = null;
+            _fishInPosSince = DateTime.MinValue;
             EnterFishingActive();
             return;
         }
@@ -462,25 +478,6 @@ public sealed partial class RouteManager
             _fishShiftFrom  = null;
             _fishStandIndex = (_fishStandIndex - 1 + StandCount) % StandCount;
             _fishStand      = StandPoint(_fishStandIndex);
-            return;
-        }
-
-        // Standing on a shuffle spot that won't let us cast means it was recorded
-        // just outside the hole. Fall back to the main spot rather than
-        // burning the full timeout — index 0 is known good, because we fished
-        // from it before we ever shifted.
-        if (_fishStandIndex != 0
-            && !mounted && !inFlight
-            && hSep <= FishArriveH && vSep <= FishArriveV
-            && !CanCastLine()
-            && DateTime.UtcNow - _fishApproachSince > FishShiftGiveUp)
-        {
-            Plugin.Log.Warning($"[DiademGatherer] Stand point {_fishStandIndex} isn't inside " +
-                               $"{_fishHole.SpotName} — falling back to the hole itself.");
-            _fishStandIndex    = 0;
-            _fishStand         = StandPoint(0);
-            _fishApproachSince = DateTime.UtcNow;
-            _fishNavIssued     = false;
             return;
         }
 
@@ -840,6 +837,18 @@ public sealed partial class RouteManager
             _fishStartTries++;
             if (_fishStartTries >= MaxFishStartTries)
             {
+                // At a shuffle spot, one that won't start is a reason to move on
+                // to the next spot, not to end the run. The rotation always comes
+                // back round to the main spot, so the stop below still bounds it.
+                if (_fishStandIndex != 0)
+                {
+                    Plugin.ChatGui.PrintError(
+                        $"[DiademGatherer] Couldn't start fishing at shuffle spot {_fishStandIndex} — " +
+                        "moving on to the next one. Re-record that spot if this keeps happening.");
+                    ShiftStandPoint($"couldn't start at shuffle spot {_fishStandIndex}");
+                    return;
+                }
+
                 Plugin.ChatGui.PrintError(
                     $"[DiademGatherer] AutoHook wouldn't start fishing after {MaxFishStartTries} tries, " +
                     "including stepping toward the water. Stand where you can cast and record that " +
