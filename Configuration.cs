@@ -80,6 +80,25 @@ public class Configuration : IPluginConfiguration
     public void SetFishingSpot(string label, Vector3 pos)
         => RecordedFishingSpots[label] = new SavedVector3(pos);
 
+    // Extra places along the island that also fish the hole, recorded by hand.
+    // The wariness shuffle rotates through these. A few yalms either side of the
+    // main spot turned out NOT to reset the fish — you have to move well down
+    // the island — and where the island's other fishable ground is can't be
+    // read off any sheet, so it comes from standing there and pressing a button.
+    public Dictionary<string, List<SavedVector3>> FishingShufflePoints { get; set; } = new();
+
+    public List<Vector3> GetShufflePoints(string label)
+        => FishingShufflePoints.TryGetValue(label, out var list)
+            ? list.Select(p => p.ToVector3()).ToList()
+            : new List<Vector3>();
+
+    public void AddShufflePoint(string label, Vector3 pos)
+    {
+        if (!FishingShufflePoints.TryGetValue(label, out var list))
+            FishingShufflePoints[label] = list = new List<SavedVector3>();
+        list.Add(new SavedVector3(pos));
+    }
+
     // ── Scrip shopping at Enie during reinstance ──────────────────────────────
     // Target is a remaining-to-buy counter: set how many to buy, and the shop
     // runner decrements it toward 0 as it purchases (persisted each buy). This

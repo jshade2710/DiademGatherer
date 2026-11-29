@@ -196,14 +196,16 @@ public sealed class MainWindow : Window
         ImGui.TextDisabled($"bites {hole.BiteWindow} · bait {hole.Bait}");
 
         Toggle("Move when the fish grow wary", () => Cfg.FishReposition, v => Cfg.FishReposition = v,
-            "Fish stop biting as readily for a fisher who never moves. Shuffle a few yalms around the "
-            + "hole on a timer to reset it.");
+            "Fish stop biting as readily for a fisher who never moves. On a timer, move to the next "
+            + "recorded shuffle spot. A few yalms is NOT enough — record spots well down the island.");
         if (Cfg.FishReposition)
         {
             int mins = Cfg.FishRepositionMinutes;
             if (ImGui.SliderInt("Move after (min)##fwary", ref mins, 10, 90)) Cfg.FishRepositionMinutes = mins;
             if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Observed at about 45 minutes in the Diadem.");
+
+            DrawShuffleSpots(hole);
         }
 
         var preset = Cfg.AutoHookPreset;
@@ -264,6 +266,60 @@ public sealed class MainWindow : Window
         }
     }
 
+    // Recorded places along the island that also fish this hole. The wariness
+    // shuffle rotates through them; a short hop around the main spot proved not
+    // to reset the fish, so without these the bot stays put rather than fake it.
+    private void DrawShuffleSpots(DiademData.FishingHole hole)
+    {
+        var points = Cfg.GetShufflePoints(hole.Label);
+
+        if (ImGui.Button("Add shuffle spot##fshadd"))
+        {
+            var me = Plugin.ObjectTable.LocalPlayer;
+            if (me == null)
+            {
+                Plugin.ChatGui.PrintError("[DiademGatherer] Can't read your position right now.");
+            }
+            else
+            {
+                Cfg.AddShufflePoint(hole.Label, me.Position);
+                Cfg.Save();
+                Plugin.ChatGui.Print(
+                    $"[DiademGatherer] Shuffle spot {points.Count + 1} for {hole.SpotName} at " +
+                    $"<{me.Position.X:F1}, {me.Position.Y:F1}, {me.Position.Z:F1}>.");
+            }
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(
+            "Stand somewhere further down the island where you can still cast into\n"
+            + "this hole, and press this. Two or three spots well apart is plenty.\n"
+            + "The bot rotates: main spot → spot 1 → spot 2 → … → main spot.");
+
+        ImGui.SameLine();
+        ImGui.TextDisabled(points.Count == 0
+            ? "none recorded — won't move"
+            : $"{points.Count} recorded");
+
+        var me2 = Plugin.ObjectTable.LocalPlayer?.Position;
+        int? remove = null;
+        for (var i = 0; i < points.Count; i++)
+        {
+            var p = points[i];
+            if (ImGui.SmallButton($"x##fshdel{i}")) remove = i;
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove this spot");
+            ImGui.SameLine();
+            var dist = me2 is { } m
+                ? $" · {System.Numerics.Vector3.Distance(m, p):F0}y from you"
+                : "";
+            ImGui.TextDisabled($"spot {i + 1}: <{p.X:F1}, {p.Y:F1}, {p.Z:F1}>{dist}");
+        }
+
+        if (remove is { } r && Cfg.FishingShufflePoints.TryGetValue(hole.Label, out var list))
+        {
+            list.RemoveAt(r);
+            Cfg.Save();
+        }
+    }
+
     private void DrawAdvanced()
     {
         ImGui.Spacing();
@@ -319,7 +375,7 @@ public sealed class MainWindow : Window
             ImGui.TextColored(Gray, "Spot");
             ImGui.SameLine(90);
             var until = Mgr.FishUntilShift;
-            var where = Mgr.FishStandIndex == 0 ? "the hole" : $"shift {Mgr.FishStandIndex}";
+            var where = Mgr.FishStandIndex == 0 ? "main spot" : $"shuffle spot {Mgr.FishStandIndex}";
             if (until is { } u && u > TimeSpan.Zero)
                 ImGui.TextUnformatted($"{where} · moving in {(int)u.TotalMinutes}m{u.Seconds:D2}s");
             else

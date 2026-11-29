@@ -284,45 +284,54 @@ public sealed partial class RouteManager
     // ── Standing positions ─────────────────────────────────────────────────────
 
     // Fish grow wary of a fisher who parks in one place, and the bite rate drops
-    // off after roughly three quarters of an hour. Shifting a few yalms resets
-    // it, so instead of one spot we keep a small ring of them around the hole
-    // and step to the next one when the clock says to.
+    // off after roughly three quarters of an hour. Moving resets it — but NOT a
+    // few yalms. v0.2.0–0.2.5 shuffled round a 5-yalm ring and came back, and
+    // the fish stayed wary: you have to move well down the island. Where the
+    // island's other fishable ground is can't be read off any sheet, so those
+    // spots are recorded by hand ("Add shuffle spot" in the Fishing panel).
     //
-    // A ring rather than a random jitter: it's deterministic, so a bad position
-    // shows up in the log as the same index every time rather than as an
-    // occasional mystery, and stepping round a hole is also what a person
-    // shuffling along a ledge actually looks like.
-    private static readonly (float X, float Z)[] StandRing =
-    {
-        ( 0f,  0f ),   // 0 — the hole itself, always the known-good one
-        ( 5f,  0f ),
-        ( 0f,  5f ),
-        (-5f,  0f ),
-        ( 0f, -5f ),
-    };
-    // The offset has to clear FishArriveH comfortably, or a "shift" could land
-    // inside arrival tolerance of where we already stand and move us nowhere —
-    // which would reset the clock without resetting the fish.
+    // Position 0 is the hole itself (recorded override or sheet); 1..N are the
+    // recorded shuffle spots, visited in the order they were recorded. A fixed
+    // rotation rather than random picks, so a bad spot shows up in the log as
+    // the same index every time.
+    private int StandCount => 1 + _config.GetShufflePoints(_fishHole.Label).Count;
 
     private Vector3 StandPoint(int index)
     {
-        var baseSpot = _fishSpot!.Value;
-        if (index <= 0) return baseSpot;
+        if (index <= 0) return _fishSpot!.Value;
 
-        var (dx, dz) = StandRing[index % StandRing.Length];
-        var want = new Vector3(baseSpot.X + dx, baseSpot.Y, baseSpot.Z + dz);
+        var points = _config.GetShufflePoints(_fishHole.Label);
+        if (points.Count == 0) return _fishSpot!.Value;
 
-        // Snap it, or we could be aiming at thin air just off the ledge. A tight
-        // vertical extent here, unlike the initial resolve: we already know the
-        // hole's altitude and only want mesh at roughly that height.
-        return _nav.NearestPoint(want, 3f, 5f) ?? baseSpot;
+        // Exact, not snapped: the player stood here and could cast, which is a
+        // better answer than anything the mesh can give us.
+        return points[(index - 1) % points.Count];
     }
 
-    // Step to the next position in the ring. Called on the wariness clock, and
-    // also as the recovery when a shifted position turns out not to be castable.
+    private bool _warnedNoShufflePoints;
+
+    // Step to the next position in the rotation. Called on the wariness clock,
+    // and also as the recovery when a position turns out not to be castable.
     private void ShiftStandPoint(string why)
     {
-        _fishStandIndex = (_fishStandIndex + 1) % StandRing.Length;
+        if (StandCount < 2)
+        {
+            // Nowhere worth moving to. A short hop doesn't reset the fish, so
+            // pretending to shuffle would cost a recast and buy nothing. Restart
+            // the clock so we don't re-ask every frame, and say why once.
+            _fishSettledAt = DateTime.UtcNow;
+            if (!_warnedNoShufflePoints)
+            {
+                _warnedNoShufflePoints = true;
+                Plugin.ChatGui.Print(
+                    $"[DiademGatherer] {why}, but no shuffle spots are recorded for " +
+                    $"{_fishHole.SpotName}, so staying put. Stand further down the island " +
+                    "where you can still fish and press \"Add shuffle spot\" (two or three is plenty).");
+            }
+            return;
+        }
+
+        _fishStandIndex = (_fishStandIndex + 1) % StandCount;
         _fishStand      = StandPoint(_fishStandIndex);
         _fishRepositions++;
 
@@ -338,7 +347,7 @@ public sealed partial class RouteManager
         ResetFishApproach();
 
         Plugin.Log.Information(
-            $"[DiademGatherer] {why} — shifting to stand point {_fishStandIndex} " +
+            $"[DiademGatherer] {why} — moving to stand point {_fishStandIndex}/{StandCount - 1} " +
             $"<{_fishStand.Value.X:F1}, {_fishStand.Value.Y:F1}, {_fishStand.Value.Z:F1}>.");
         SetState(BotState.FishingApproach);
     }
@@ -450,13 +459,13 @@ public sealed partial class RouteManager
                                $"{FishShiftAbandon.TotalSeconds:F0}s — abandoning this shuffle and " +
                                "carrying on fishing where we are.");
             _fishShiftFrom  = null;
-            _fishStandIndex = _fishStandIndex == 0 ? 0 : _fishStandIndex - 1;
+            _fishStandIndex = (_fishStandIndex - 1 + StandCount) % StandCount;
             _fishStand      = StandPoint(_fishStandIndex);
             return;
         }
 
-        // Standing on a shifted point that won't let us cast means the ring put
-        // us just outside the hole. Fall back to the hole itself rather than
+        // Standing on a shuffle spot that won't let us cast means it was recorded
+        // just outside the hole. Fall back to the main spot rather than
         // burning the full timeout — index 0 is known good, because we fished
         // from it before we ever shifted.
         if (_fishStandIndex != 0
