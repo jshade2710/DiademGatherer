@@ -384,7 +384,10 @@ public sealed partial class RouteManager
     // short of the node on the side we're arriving from, so the ground path still
     // has room to cross the landing circle instead of degenerating to one
     // waypoint — and it's never flown to, only pathed from.
-    private Vector3? TierGroundAnchor(Vector3 from, Vector3 to)
+    // `label` names the target in the log; it defaults to the route's current
+    // waypoint, which is what the gathering caller wants. Fishing has no route
+    // sequence to be a position within, so it passes the hole's name instead.
+    private Vector3? TierGroundAnchor(Vector3 from, Vector3 to, string? label = null)
     {
         var floorY = _nav.PointOnFloor(from, 5f)?.Y ?? from.Y;
         if (MathF.Abs(floorY - to.Y) <= TierGap) return null;
@@ -400,7 +403,7 @@ public sealed partial class RouteManager
         // and a ground route from there is no better than the one we're replacing.
         if (MathF.Abs(anchor.Y - to.Y) > TierGap) return null;
 
-        Plugin.Log.Debug($"[DiademGatherer] {CurrentLabel}: node is "
+        Plugin.Log.Debug($"[DiademGatherer] {label ?? CurrentLabel}: target is "
             + $"{to.Y - floorY:+0.#;-0.#}y off our floor — anchoring the ground leg "
             + $"at <{anchor.X:F1}, {anchor.Y:F1}, {anchor.Z:F1}>.");
         return anchor;

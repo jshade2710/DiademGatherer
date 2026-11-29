@@ -40,6 +40,30 @@ public sealed partial class RouteManager
     private static readonly TimeSpan FishApproachTimeout  = TimeSpan.FromSeconds(120);
     private static readonly TimeSpan FishLandPressSpacing = TimeSpan.FromMilliseconds(500);
 
+    // How far short of the hole the combined path lands before walking in. The
+    // same value the node approach uses: big enough that the ground leg is a
+    // real walk-in rather than a single waypoint, small enough not to be a hike.
+    private const float FishLandingDistance = 6f;
+
+    // Let the landing animation finish before handing the rod over. The game
+    // refuses actions "while jumping", and a refused /ahstart is invisible —
+    // AutoHook reports nothing back, so we'd sit on a dry rod until the 30s idle
+    // watchdog noticed and re-kicked. Costing a second here is much the cheaper
+    // of the two.
+    private static readonly TimeSpan FishLandingSettle = TimeSpan.FromMilliseconds(600);
+
+    // No horizontal progress for this long means the flight is wedged against
+    // geometry rather than flying. vnavmesh still reports itself busy in that
+    // state, so without this we hover until the whole approach times out.
+    private static readonly TimeSpan FishStallWindow = TimeSpan.FromSeconds(10);
+
+    // Approach attempts before we give up on the run. The first flight in is the
+    // longest and least predictable thing fishing does — mesh still settling, a
+    // spawn platform a couple of hundred yalms below the hole, a touch-down spot
+    // that won't take a dismount — and stopping the run over one bad flight
+    // throws away the whole instance behind it.
+    private const int MaxFishApproachTries = 3;
+
     // How long the rod may be out of the water before we assume AutoHook has
     // stopped driving and re-kick it. A full Sweatfish cycle (cast, wait past
     // the 14s window, hook, reel) runs well under this; a stalled session shows
@@ -58,6 +82,14 @@ public sealed partial class RouteManager
     private bool     _fishNavIssued;
     private DateTime _fishLandPressAt   = DateTime.MinValue;
     private DateTime _fishLogAt         = DateTime.MinValue;
+
+    private int      _fishGroundLeg;      // waypoints of the issued path that are on foot
+    private DateTime _fishNavRetryAt  = DateTime.MinValue;
+    private float    _fishBestH       = float.MaxValue;
+    private DateTime _fishStallSince  = DateTime.MinValue;
+    private int      _fishApproachTries;
+    private bool     _fishWasAirborne;    // for spotting the touch-down
+    private DateTime _fishLandedAt    = DateTime.MinValue;
 
     private bool     _autoHookOn;
     private DateTime _fishLineLastOut = DateTime.MinValue;
@@ -130,10 +162,11 @@ public sealed partial class RouteManager
         _fishCountAtStart = _fishItemId == 0 ? 0 : ItemHelper.CountInInventory(_fishHole.TargetFish);
         _fishCaught       = 0;
 
-        _fishApproachSince = DateTime.UtcNow;
-        _fishNavIssued     = false;
-        _fishLandPressAt   = DateTime.MinValue;
         _fishKicks         = 0;
+        _fishApproachTries = 1;
+        _fishLandedAt      = DateTime.MinValue;
+        _fishWasAirborne   = false;
+        ResetFishApproach();
 
         // A fresh instance is fresh fish, so the wariness ring resets to the
         // hole itself rather than carrying a shift across the reinstance.
@@ -159,6 +192,23 @@ public sealed partial class RouteManager
         _autoHookOn = false;
 
         SetState(BotState.FishingApproach);
+    }
+
+    // Everything the approach leg owns, cleared so the next attempt reasons from
+    // where we actually are rather than from a half-finished path. All three
+    // callers mean the same thing — "start the flight over": entering fishing, a
+    // wariness shuffle, and a retry after the approach timed out.
+    private void ResetFishApproach()
+    {
+        _nav.Stop();
+        _pathBuilder.Reset();         // shared with the node approach; never both at once
+        _fishApproachSince = DateTime.UtcNow;
+        _fishNavIssued     = false;
+        _fishNavRetryAt    = DateTime.MinValue;
+        _fishGroundLeg     = 0;
+        _fishLandPressAt   = DateTime.MinValue;
+        _fishBestH         = float.MaxValue;
+        _fishStallSince    = DateTime.UtcNow;
     }
 
     // ── Spot resolution ────────────────────────────────────────────────────────
@@ -284,8 +334,8 @@ public sealed partial class RouteManager
         _fishShiftFrom = Plugin.ObjectTable.LocalPlayer?.Position;
 
         StopAutoHook(why);
-        _fishApproachSince = DateTime.UtcNow;
-        _fishNavIssued     = false;
+        _fishApproachTries = 1;
+        ResetFishApproach();
 
         Plugin.Log.Information(
             $"[DiademGatherer] {why} — shifting to stand point {_fishStandIndex} " +
@@ -302,6 +352,15 @@ public sealed partial class RouteManager
 
         if (!_nav.IsReady())
         {
+            // Mesh-build time is NOT approach time. On a fresh zone-in the mesh
+            // can take a minute or more to finish, and that used to be charged
+            // against the two-minute approach budget: we'd arrive with twenty
+            // seconds left to fly a couple of hundred yalms and then stop the run
+            // for "couldn't get into the hole". NavReadyTimeout already bounds
+            // this wait on its own.
+            _fishApproachSince = DateTime.UtcNow;
+            _fishStallSince    = DateTime.UtcNow;
+
             if (TimeSinceEntered > NavReadyTimeout)
             {
                 Plugin.ChatGui.PrintError(
@@ -328,6 +387,13 @@ public sealed partial class RouteManager
 
         var mounted  = Plugin.Condition[ConditionFlag.Mounted];
         var inFlight = Plugin.Condition[ConditionFlag.InFlight];
+
+        // Note the instant we come off the mount or out of the air. The handover
+        // below waits a moment on this: casting during the landing animation is
+        // refused, and a refused cast from AutoHook is silent.
+        var airborne = mounted || inFlight;
+        if (_fishWasAirborne && !airborne) _fishLandedAt = DateTime.UtcNow;
+        _fishWasAirborne = airborne;
 
         if (DateTime.UtcNow >= _fishLogAt)
         {
@@ -359,7 +425,14 @@ public sealed partial class RouteManager
                                            new Vector2(player.Position.X, player.Position.Z))
                           >= FishShiftMinMoved;
 
-        if (!mounted && !inFlight && inPosition && movedEnough
+        // And give the touch-down a moment to finish. Without it we hand over
+        // mid-animation, AutoHook's first cast is refused, and because AutoHook
+        // tells us nothing we only find out 30 seconds later when the idle
+        // watchdog re-kicks it. _fishLandedAt stays MinValue when we walked here
+        // on foot, so a shuffle isn't delayed by a landing that never happened.
+        var landed = DateTime.UtcNow - _fishLandedAt >= FishLandingSettle;
+
+        if (!mounted && !inFlight && inPosition && movedEnough && landed
             && (CanCastLine() || Plugin.Condition[ConditionFlag.Fishing]))
         {
             _fishShiftFrom = null;
@@ -403,11 +476,32 @@ public sealed partial class RouteManager
 
         if (DateTime.UtcNow - _fishApproachSince > FishApproachTimeout)
         {
+            // One bad flight in is not a reason to throw the instance away. Most
+            // of what goes wrong here is transient — a path that routed under the
+            // shelf, a hover the mount wouldn't come down from — and starting the
+            // flight over from where we actually ended up fixes it. So retry a
+            // couple of times, and only then give up.
+            if (_fishApproachTries < MaxFishApproachTries)
+            {
+                _fishApproachTries++;
+                Plugin.Log.Warning(
+                    $"[DiademGatherer] Approach to {_fishHole.SpotName} timed out at h={hSep:F1} " +
+                    $"v={vSep:F1} — starting it over (attempt {_fishApproachTries}/{MaxFishApproachTries}).");
+
+                // Come down first if we're still up there. A retry that begins in
+                // the air just repeats the flight that didn't work; one that
+                // begins on the ground gets a fresh ground leg out of the
+                // combined path, and that is the part that actually lands us.
+                if (airborne) SkillCaster.ForceDismount();
+                ResetFishApproach();
+                return;
+            }
+
             _nav.Stop();
             Plugin.ChatGui.PrintError(
-                $"[DiademGatherer] Couldn't get into {_fishHole.SpotName} in two minutes " +
-                $"(h={hSep:F1} v={vSep:F1}). Stopping — if the position looks wrong, stand in the " +
-                "hole and press \"Record this spot\".");
+                $"[DiademGatherer] Couldn't get into {_fishHole.SpotName} after " +
+                $"{MaxFishApproachTries} attempts (h={hSep:F1} v={vSep:F1}). Stopping — if the " +
+                "position looks wrong, stand in the hole and press \"Record this spot\".");
             Stop();
             return;
         }
@@ -448,26 +542,73 @@ public sealed partial class RouteManager
                 return;
             }
 
-            // Anything further → fly, exactly as the route legs do, so we never
-            // ground-run across the Diadem.
-            if (!EnsureAirborne()) return;
-
-            if (!_fishNavIssued)
+            // Mounted but standing on the ground, and close enough to walk: come
+            // off the mount instead of taking off for a twenty-yalm hop. Faster,
+            // and a take-off-and-land over that distance is the most mechanical
+            // thing we could do in front of anyone watching.
+            if (mounted && !inFlight && hSep <= FishWalkUnder)
             {
-                if (_nav.MoveCloseTo(spot, fly: true, range: 1.5f))
+                if (_nav.IsBusy()) { _nav.Stop(); _fishNavIssued = false; }
+                if (DateTime.UtcNow >= _fishLandPressAt)
                 {
-                    _fishNavIssued = true;
-                    Plugin.Log.Debug($"[DiademGatherer] Flying to {_fishHole.SpotName} @ {spot}.");
-                }
-                else
-                {
-                    _retryAt = DateTime.UtcNow + MoveRetryDelay;
+                    SkillCaster.ForceDismount();
+                    _fishLandPressAt = DateTime.UtcNow + FishLandPressSpacing;
                 }
                 return;
             }
 
-            // vnavmesh finished but we're still short — re-path rather than hover.
-            if (!_nav.IsBusy()) _fishNavIssued = false;
+            // Anything further → fly, exactly as the route legs do, so we never
+            // ground-run across the Diadem.
+            if (!EnsureAirborne()) return;
+
+            // Progress check. vnavmesh reports itself busy the whole time it is
+            // shoving us into the underside of a cloud shelf, so "busy" is not
+            // evidence of progress — closing distance is. Without this a wedged
+            // flight hovers out the entire approach budget in silence.
+            if (hSep < _fishBestH - 0.5f)
+            {
+                _fishBestH      = hSep;
+                _fishStallSince = DateTime.UtcNow;
+            }
+            else if (DateTime.UtcNow - _fishStallSince > FishStallWindow)
+            {
+                Plugin.Log.Information($"[DiademGatherer] Flight to {_fishHole.SpotName} stalled at " +
+                                       $"h={hSep:F1} for {FishStallWindow.TotalSeconds:F0}s — re-pathing.");
+                _nav.Stop();
+                _pathBuilder.Reset();
+                _fishNavIssued  = false;
+                _fishGroundLeg  = 0;
+                _fishBestH      = float.MaxValue;
+                _fishStallSince = DateTime.UtcNow;
+            }
+
+            if (!_fishNavIssued || (!_nav.IsBusy() && DateTime.UtcNow >= _fishNavRetryAt))
+            {
+                if (IssueFishingMove(player.Position, spot))
+                {
+                    _fishNavIssued  = true;
+                    _fishNavRetryAt = DateTime.UtcNow + TimeSpan.FromSeconds(1);
+                }
+                return;   // either just issued, or the path is still being built
+            }
+
+            // Once the ground leg of the combined path begins, press dismount:
+            // those remaining waypoints are meant to be walked.
+            //
+            // This is the entire point of using a combined path here. We come
+            // down under navigation, onto a spot the ground route itself picked,
+            // and walk in from there — instead of flying to a hover directly over
+            // the hole and trying to dismount out of it. A hover over the target
+            // is precisely what refuses to land: the node approach learned that
+            // the expensive way (24 of its 29 dismount-in-place force-lands timed
+            // out), and the fishing approach was still doing it.
+            if (_fishGroundLeg > 0 && inFlight
+                && _nav.Waypoints().Count <= _fishGroundLeg
+                && DateTime.UtcNow >= _fishLandPressAt)
+            {
+                SkillCaster.ForceDismount();
+                _fishLandPressAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+            }
             return;
         }
 
@@ -476,8 +617,7 @@ public sealed partial class RouteManager
         // we have to press it ourselves.
         if (mounted || inFlight)
         {
-            _nav.Stop();
-            _fishNavIssued = false;
+            if (_nav.IsBusy()) { _nav.Stop(); _fishNavIssued = false; }
             if (DateTime.UtcNow >= _fishLandPressAt)
             {
                 SkillCaster.ForceDismount();
@@ -499,6 +639,61 @@ public sealed partial class RouteManager
             _fishNavIssued = false;
             _retryAt       = DateTime.UtcNow + MoveRetryDelay;
         }
+    }
+
+    // Issue the approach move the way the node approach does: prefer a COMBINED
+    // path — fly to a landing point FishLandingDistance short of the hole, then
+    // walk the last stretch on the ground — and fall back to a plain flight only
+    // when one can't be built.
+    //
+    // The tier anchor matters more here than anywhere on the gathering routes.
+    // The Diadem drops us in on a platform that can sit a couple of HUNDRED
+    // yalms below a cloudtop hole, and CombinedPathBuilder reasons its ground leg
+    // from the floor beneath US unless told otherwise. Unanchored it therefore
+    // looks for a walking route from the entrance tier up to the hole, finds
+    // none, and we degrade to flying straight at the hole — which is the hover
+    // that wouldn't land.
+    //
+    // Returns true once a move has actually been issued. Pathfinding is async,
+    // so this reports false for a few frames while the path is being built.
+    private bool IssueFishingMove(Vector3 from, Vector3 to)
+    {
+        if (_pathBuilder.IsIdle)
+            _pathBuilder.Start(_nav, from, to, FishLandingDistance,
+                               Plugin.Condition[ConditionFlag.InFlight],
+                               TierGroundAnchor(from, to, _fishHole.SpotName));
+
+        _pathBuilder.Step(_nav, from);
+        if (_pathBuilder.IsWorking) return false;   // still computing
+
+        if (_pathBuilder.IsDone)
+        {
+            // No Stop() first — MoveAlong replaces the running path, and stopping
+            // beforehand puts a visible hitch in the middle of the approach.
+            _nav.MoveAlong(_pathBuilder.Path, fly: true);
+            _fishGroundLeg = _pathBuilder.GroundLegCount;
+            Plugin.Log.Information(
+                $"[DiademGatherer] Heading to {_fishHole.SpotName}: combined path, " +
+                $"{_pathBuilder.Path.Count} waypoints ({_fishGroundLeg} on the ground).");
+            _pathBuilder.Reset();
+            return true;
+        }
+
+        _pathBuilder.Reset();
+        _fishGroundLeg = 0;
+
+        // No ground route to walk in on. Fly at the hole and land on arrival —
+        // worse, but it's how this worked for four versions, so it's a fallback
+        // rather than a failure.
+        if (_nav.MoveCloseTo(to, fly: true, range: 1.5f))
+        {
+            Plugin.Log.Information(
+                $"[DiademGatherer] No combined path to {_fishHole.SpotName} — flying direct.");
+            return true;
+        }
+
+        _retryAt = DateTime.UtcNow + MoveRetryDelay;
+        return false;
     }
 
     // Mount + take off, the same shape HandleFlyingToNode uses. Returns true
