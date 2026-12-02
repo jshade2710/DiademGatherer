@@ -60,10 +60,9 @@ public sealed partial class RouteManager
     private const int MaxFishApproachTries = 3;
 
     // How long the rod may be out of the water before we assume AutoHook has
-    // stopped driving and re-kick it.
+    // stopped driving and re-kick it (once in place, then via HandleFishStart).
     private static readonly TimeSpan FishIdleBeforeKick = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan FishKickSpacing    = TimeSpan.FromSeconds(10);
-    private const int MaxFishKicks = 3;
 
     private DiademData.FishingHole _fishHole = DiademData.Sweatfish;
     private Vector3? _fishSpot;
@@ -173,9 +172,7 @@ public sealed partial class RouteManager
     private void BeginFishing()
     {
         _fishHole = DiademData.FishingHoleByLabel(_config.FishingHoleLabel);
-
-        if (_fishItemId == 0)
-            _fishItemId = ItemHelper.ResolveItemId(_fishHole.TargetFish);
+        _fishItemId = ItemHelper.ResolveItemId(_fishHole.TargetFish);
 
         _fishCountAtStart = _fishItemId == 0 ? 0 : ItemHelper.CountInInventory(_fishHole.TargetFish);
         _fishCaught       = 0;
@@ -229,6 +226,9 @@ public sealed partial class RouteManager
         _fishWalkLastPos = Vector3.Zero;
         _fishWalkMovedAt = DateTime.MinValue;
         _fishWalkJumps   = 0;
+
+        _jumpAttempts = 0;
+        _jumpRetryAt  = DateTime.MinValue;
     }
 
     // ── Spot resolution ────────────────────────────────────────────────────────
@@ -512,6 +512,15 @@ public sealed partial class RouteManager
         // Still further than exact arrival (or out of vertical range): walk or fly in.
         if (hSep > FishExactArriveH || vSep > FishArriveV)
         {
+            // Already parked within FishArriveH on foot and waiting out
+            // FishLandingSettle or FishOnSpotGrace — don't re-issue a walk
+            // that would flip navBusy back to true and reset _fishInPosSince.
+            if (!mounted && !inFlight && !navBusy && inPosition && movedEnough)
+            {
+                _fishNavIssued = false;
+                return;
+            }
+
             // Ground walk for sub-30y shuffles / final walk-in, unless walking
             // already failed/stalled twice (gap or rock shelf → mount & fly).
             if (!mounted && hSep <= FishWalkUnder && vSep <= FishWalkMaxV && _fishWalkFails < 2)
@@ -687,7 +696,12 @@ public sealed partial class RouteManager
     {
         if (!Plugin.Condition[ConditionFlag.Mounted])
         {
-            if (Plugin.Condition[ConditionFlag.InCombat]) { _stateEntered = DateTime.UtcNow; return false; }
+            if (Plugin.Condition[ConditionFlag.InCombat])
+            {
+                _fishApproachSince = DateTime.UtcNow;
+                _fishStallSince    = DateTime.UtcNow;
+                return false;
+            }
             if (DateTime.UtcNow >= _mountRetryAt)
             {
                 SkillCaster.TryUseGeneralAction(SkillCaster.GeneralActionMountRoulette);
@@ -714,6 +728,7 @@ public sealed partial class RouteManager
             return false;
         }
 
+        _jumpAttempts = 0;
         return true;
     }
 
@@ -818,20 +833,16 @@ public sealed partial class RouteManager
         }
 
         Span<bool> g3   = stackalloc bool[Rays];
-        Span<bool> g6   = stackalloc bool[Rays];
-        Span<bool> g9   = stackalloc bool[Rays];
         Span<bool> open = stackalloc bool[Rays];
 
         var openCount = 0;
         for (var i = 0; i < Rays; i++)
         {
-            var ang = -MathF.PI + i * Step;
-            var dir = HeadingForward(ang);
-            g3[i]   = HasGroundAtSameShelf(here, dir, 3.0f);
-            g6[i]   = HasGroundAtSameShelf(here, dir, 6.0f);
-            g9[i]   = HasGroundAtSameShelf(here, dir, 9.5f);
-            open[i] = !g6[i] && !g9[i];
-            if (open[i]) openCount++;
+            var dir = HeadingForward(-MathF.PI + i * Step);
+            var isOpen = !HasGroundAtSameShelf(here, dir, 6.0f)
+                      && !HasGroundAtSameShelf(here, dir, 9.5f);
+            open[i] = isOpen;
+            if (isOpen) openCount++;
         }
 
         // Far inland from the rim? Probe further out to locate the cliff.
@@ -843,6 +854,14 @@ public sealed partial class RouteManager
                 open[i] = !HasGroundAtSameShelf(here, dir, 14.0f);
                 if (open[i]) openCount++;
             }
+        }
+
+        // Only probe the 3y ring on open rays (used for tiny-rock narrowing and
+        // near-drop sector scoring).
+        for (var i = 0; i < Rays; i++)
+        {
+            if (open[i])
+                g3[i] = HasGroundAtSameShelf(here, HeadingForward(-MathF.PI + i * Step), 3.0f);
         }
 
         // Tiny floating rock (<6y across) where every outer ray is sky: narrow
@@ -896,7 +915,6 @@ public sealed partial class RouteManager
         var bestHalfSpan = MathF.PI / 4f;
 
         var runStart = -1;
-        runStart = -1;
         var len = 0;
         for (var k = 1; k <= Rays + 1; k++)
         {
@@ -1017,19 +1035,7 @@ public sealed partial class RouteManager
             return;
         }
 
-        _fishLineSeen       = false;
-        _fishStartSent      = false;
-        _fishStartTries     = 0;
-        _fishHeadingCursor  = 0;
-        _fishInching        = false;
-        _fishInchedThisStay = false;
-        _fishInchSteps      = 0;
-        _fishMoveToastRetries = 0;
-        _fishToastRejected  = false;
-        _fishToastMoving    = false;
-        _fishPlanReady      = false;
-        _fishHeadings.Clear();
-        _fishStartAt        = DateTime.UtcNow + FishStartSettle;
+        ResetFishStartState(FishStartSettle);
 
         // If already stationary, compute the water heading and turn immediately
         // so the character visibly squares up to the hole during the settle beat.
@@ -1037,6 +1043,24 @@ public sealed partial class RouteManager
             PrepareStartPlanAndFace(me.Position);
 
         SetState(BotState.FishingActive);
+    }
+
+    private void ResetFishStartState(TimeSpan settle)
+    {
+        _fishLineSeen         = false;
+        _fishStartSent        = false;
+        _fishStartTries       = 0;
+        _fishHeadingCursor    = 0;
+        _fishInching          = false;
+        _fishInchedThisStay   = false;
+        _fishInchSteps        = 0;
+        _fishMoveToastRetries = 0;
+        _fishToastRejected    = false;
+        _fishToastMoving      = false;
+        _fishToastNoBait      = false;
+        _fishPlanReady        = false;
+        _fishHeadings.Clear();
+        _fishStartAt          = DateTime.UtcNow + settle;
     }
 
     // ── Getting the first line in ──────────────────────────────────────────────
@@ -1066,6 +1090,7 @@ public sealed partial class RouteManager
     private float       _fishCurrentHeading;
     private bool        _fishToastRejected;
     private bool        _fishToastMoving;
+    private bool        _fishToastNoBait;
 
     // Called from OnErrorToast while in FishingActive so we react immediately to
     // "You cannot cast your line here" vs "while moving/jumping" instead of
@@ -1074,8 +1099,13 @@ public sealed partial class RouteManager
     {
         if (_fishLineSeen || !_fishStartSent) return;
 
-        if (text.Contains("moving", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("jumping", StringComparison.OrdinalIgnoreCase))
+        if (text.Contains("bait", StringComparison.OrdinalIgnoreCase))
+        {
+            Plugin.Log.Warning($"[DiademGatherer] Cast refused ('{text}') — out of bait.");
+            _fishToastNoBait = true;
+        }
+        else if (text.Contains("moving", StringComparison.OrdinalIgnoreCase)
+                 || text.Contains("jumping", StringComparison.OrdinalIgnoreCase))
         {
             Plugin.Log.Debug($"[DiademGatherer] Cast toast '{text}' — still settling, will retry same heading.");
             _fishToastMoving = true;
@@ -1192,6 +1222,18 @@ public sealed partial class RouteManager
 
         if (_fishStartSent)
         {
+            // Out of bait / no bait equipped: stop immediately without wiping a
+            // verified heading for this spot.
+            if (_fishToastNoBait)
+            {
+                _fishStartSent   = false;
+                _fishToastNoBait = false;
+                Plugin.ChatGui.PrintError(
+                    "[DiademGatherer] Out of bait (or no bait equipped) — restock/equip bait and start again. Stopping.");
+                Stop();
+                return;
+            }
+
             // Transient "while moving / jumping" toast: retry the same heading
             // without burning our angle/inch budget.
             if (_fishToastMoving && now - _fishStartSentAt >= TimeSpan.FromMilliseconds(600)
@@ -1474,39 +1516,22 @@ public sealed partial class RouteManager
         if (DateTime.UtcNow - _fishLineLastOut < FishIdleBeforeKick) return;
         if (DateTime.UtcNow < _fishKickAt) return;
 
-        // If a first idle re-kick didn't resume casting (e.g. character was
+        // If the first idle re-kick didn't resume casting (e.g. character was
         // bumped or turned away from the water mid-stay), hand back to
-        // HandleFishStart so it re-solves facing and steps to the rim if needed.
-        if (_fishKicks == 1)
+        // HandleFishStart so it re-solves facing, steps to the rim if needed,
+        // or shifts/stops cleanly after MaxFishStartTries.
+        if (_fishKicks >= 1)
         {
             _fishKicks++;
             Plugin.Log.Warning("[DiademGatherer] Still no line after idle kick — re-running water-facing start.");
-            _fishLineSeen       = false;
-            _fishStartSent      = false;
-            _fishStartTries     = 0;
-            _fishInching        = false;
-            _fishInchedThisStay = false;
-            _fishInchSteps      = 0;
-            _fishPlanReady      = false;
-            _fishStartAt        = DateTime.UtcNow + TimeSpan.FromMilliseconds(300);
-            return;
-        }
-
-        if (_fishKicks >= MaxFishKicks)
-        {
-            Plugin.ChatGui.PrintError(
-                $"[DiademGatherer] AutoHook hasn't put a line in the water after {MaxFishKicks} " +
-                "attempts. Check that the preset name matches AutoHook's exactly (it is " +
-                "case-sensitive and untrimmed) and that AutoHook is enabled. Stopping.");
-            Stop();
+            ResetFishStartState(TimeSpan.FromMilliseconds(300));
             return;
         }
 
         _fishKicks++;
         _fishKickAt = DateTime.UtcNow + FishKickSpacing;
         Plugin.Log.Warning($"[DiademGatherer] No line out for {FishIdleBeforeKick.TotalSeconds:F0}s — " +
-                           $"re-facing {SavedVector3.CompassLabel(_fishCurrentHeading)} and re-kicking AutoHook " +
-                           $"(attempt {_fishKicks}/{MaxFishKicks}).");
+                           $"re-facing {SavedVector3.CompassLabel(_fishCurrentHeading)} and re-kicking AutoHook.");
         GameUiHelper.SetPlayerRotation(_fishCurrentHeading);
         _autoHook.SelectPreset(_config.AutoHookPreset);
         _autoHook.Enable();

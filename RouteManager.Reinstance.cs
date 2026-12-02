@@ -88,13 +88,23 @@ public sealed partial class RouteManager
 
         if (IsZoning || DateTime.UtcNow < _uiActionAt) return;
 
-        // Leaving duty is refused while a fishing line is out or the rod is held.
-        // Reel in first, bounded so an unexpected condition flag can't block exit.
+        // Leaving duty is refused while a fishing line is out or a gathering
+        // window is open. Reel in for Fisher, or close the Gathering window for
+        // Miner/Botanist — bounded so an unexpected condition flag can't block exit.
         if ((Plugin.Condition[ConditionFlag.Fishing] || Plugin.Condition[ConditionFlag.Gathering])
             && _leaveQuitTries < 10)
         {
             _leaveQuitTries++;
-            SkillCaster.TryQuitFishing();
+            if (Plugin.Condition[ConditionFlag.Fishing]
+                || _config.Mode == GatheringMode.Fishing
+                || Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId == SkillCaster.FisherJobId)
+            {
+                SkillCaster.TryQuitFishing();
+            }
+            else if (GameUiHelper.GatheringOpen())
+            {
+                GameUiHelper.CloseAddon("Gathering");
+            }
             PaceUi();
             return;
         }

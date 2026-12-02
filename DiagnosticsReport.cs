@@ -96,6 +96,27 @@ public static class DiagnosticsReport
         sb.AppendLine($"score cap          : {cfg.MaxAccumulatedScore}");
         sb.AppendLine($"learned spots      : {cfg.LearnedNodeSpotSets.Count} nodes");
         sb.AppendLine($"fishing hole       : {cfg.FishingHoleLabel} (preset \"{cfg.AutoHookPreset}\")");
+        var recSpot = cfg.GetRecordedFishingSpot(cfg.FishingHoleLabel);
+        if (recSpot != null)
+        {
+            var h = recSpot.Heading is { } rh
+                ? $"facing {SavedVector3.CompassLabel(rh)}{(recSpot.HeadingVerified ? " (verified)" : "")}"
+                : "auto-face";
+            sb.AppendLine($"fishing main spot  : override <{recSpot}> ({h})");
+        }
+        else if (cfg.LearnedFishingMainSpots.TryGetValue(cfg.FishingHoleLabel, out var learnedMain))
+        {
+            var h = learnedMain.Heading is { } lh
+                ? $"facing {SavedVector3.CompassLabel(lh)}{(learnedMain.HeadingVerified ? " (verified)" : "")}"
+                : "auto-face";
+            sb.AppendLine($"fishing main spot  : learned <{learnedMain}> ({h})");
+        }
+        else
+        {
+            sb.AppendLine("fishing main spot  : sheet default");
+        }
+        if (plugin.RouteManager.IsFishing)
+            sb.AppendLine($"fishing state      : stand {plugin.RouteManager.FishStandIndex}, rod={plugin.RouteManager.FishRodStatus}");
         sb.AppendLine($"fish reposition    : {cfg.FishReposition} ({cfg.FishRepositionMinutes} min, "
                     + $"{cfg.GetShuffleSavedPoints(cfg.FishingHoleLabel).Count} shuffle spots)");
         sb.AppendLine();

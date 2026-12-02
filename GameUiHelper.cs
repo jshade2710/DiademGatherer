@@ -97,10 +97,14 @@ public static unsafe class GameUiHelper
 
         // No match — dump the entries so the mismatch is diagnosable.
         ProbeLog($"SelectString had no entry containing \"{contains}\"; entries were:");
-        for (var i = 0; i < menu->EntryCount; i++)
+        if (menu->EntryNames != null)
         {
-            try { ProbeLog($"  [{i}] {MemoryHelper.ReadStringNullTerminated((nint)menu->EntryNames[i].Value)}"); }
-            catch { /* ignore */ }
+            for (var i = 0; i < menu->EntryCount; i++)
+            {
+                if (menu->EntryNames[i].Value == null) continue;
+                try { ProbeLog($"  [{i}] {MemoryHelper.ReadStringNullTerminated((nint)menu->EntryNames[i].Value)}"); }
+                catch { /* ignore */ }
+            }
         }
         Plugin.Log.Warning($"[DiademGatherer] SelectString open but no entry contains \"{contains}\".");
         return false;
