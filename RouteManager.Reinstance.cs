@@ -35,6 +35,7 @@ public sealed partial class RouteManager
     {
         Plugin.ChatGui.Print($"[DiademGatherer] Reinstancing ({reason}) — leaving the duty…");
         _nav.Stop();
+        StopAutoHook(reason);
         _inDetour       = false;
         _detourTarget   = null;
         _reinstanceStartedAt = DateTime.UtcNow;
@@ -42,6 +43,7 @@ public sealed partial class RouteManager
         _selectClicks        = 0;
         _selectLockoutUntil  = DateTime.MinValue;
         _certInterrupted     = false;
+        _leaveQuitTries      = 0;
         SetState(BotState.ReinstanceLeaving);
     }
 
@@ -86,6 +88,17 @@ public sealed partial class RouteManager
 
         if (IsZoning || DateTime.UtcNow < _uiActionAt) return;
 
+        // Leaving duty is refused while a fishing line is out or the rod is held.
+        // Reel in first, bounded so an unexpected condition flag can't block exit.
+        if ((Plugin.Condition[ConditionFlag.Fishing] || Plugin.Condition[ConditionFlag.Gathering])
+            && _leaveQuitTries < 10)
+        {
+            _leaveQuitTries++;
+            SkillCaster.TryQuitFishing();
+            PaceUi();
+            return;
+        }
+
         // Leave-duty confirmation may pop a Yes/No.
         if (GameUiHelper.IsVisible("SelectYesno")) { GameUiHelper.ClickYes(); PaceUi(); return; }
 
@@ -118,6 +131,7 @@ public sealed partial class RouteManager
     }
 
     private int  _leaveAttempts;
+    private int  _leaveQuitTries;
     private bool _certInterrupted;   // broke off certifying to spend scrips → resume after
 
     // Accumulated Firmament score per appraisal tab (0 = miner, 1 = botanist),

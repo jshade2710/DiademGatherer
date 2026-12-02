@@ -95,6 +95,9 @@ public static class DiagnosticsReport
         sb.AppendLine($"loop route         : {cfg.LoopRoute}");
         sb.AppendLine($"score cap          : {cfg.MaxAccumulatedScore}");
         sb.AppendLine($"learned spots      : {cfg.LearnedNodeSpotSets.Count} nodes");
+        sb.AppendLine($"fishing hole       : {cfg.FishingHoleLabel} (preset \"{cfg.AutoHookPreset}\")");
+        sb.AppendLine($"fish reposition    : {cfg.FishReposition} ({cfg.FishRepositionMinutes} min, "
+                    + $"{cfg.GetShuffleSavedPoints(cfg.FishingHoleLabel).Count} shuffle spots)");
         sb.AppendLine();
 
         sb.AppendLine($"--- last {MaxLines} log lines ---");

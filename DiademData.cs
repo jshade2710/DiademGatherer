@@ -1,21 +1,60 @@
 using System.Numerics;
+using Newtonsoft.Json;
 
 namespace DiademGatherer;
 
 // Serializable Vector3 (System.Numerics.Vector3 uses fields; this keeps config
-// JSON clean and explicit). Still used for user-recorded routes.
+// JSON clean and explicit). Fishing spots additionally store an optional world
+// heading (radians, 0 = +Z south, π/2 = +X east) and whether a cast has
+// actually succeeded on that heading.
 public class SavedVector3
 {
     public float X { get; set; }
     public float Y { get; set; }
     public float Z { get; set; }
 
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public float? Heading { get; set; }
+
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool HeadingVerified { get; set; }
+
     public SavedVector3() { }
-    public SavedVector3(Vector3 v) { X = v.X; Y = v.Y; Z = v.Z; }
+
+    public SavedVector3(Vector3 v, float? heading = null, bool verified = false)
+    {
+        X = v.X; Y = v.Y; Z = v.Z;
+        Heading = heading;
+        HeadingVerified = heading.HasValue && verified;
+    }
 
     public Vector3 ToVector3() => new(X, Y, Z);
 
     public override string ToString() => $"{X:F1}, {Y:F1}, {Z:F1}";
+
+    // Human-readable 16-wind compass label for FFXIV's world heading
+    // (0 = +Z South, +π/2 = +X East, ±π = -Z North, -π/2 = -X West).
+    public static string CompassLabel(float headingRadians)
+    {
+        string[] winds =
+        {
+            "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+            "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+        };
+        var cwFromNorth = MathF.Atan2(MathF.Sin(headingRadians), -MathF.Cos(headingRadians));
+        if (cwFromNorth < 0f) cwFromNorth += MathF.Tau;
+        var idx = (int)MathF.Round(cwFromNorth / (MathF.Tau / 16f)) % 16;
+        return winds[idx];
+    }
+
+    // Shortest unsigned angular distance in [0, π], wrap-safe across ±π (North).
+    public static float AngleDistance(float a, float b)
+    {
+        var d = (b - a) % MathF.Tau;
+        if (d <= -MathF.PI) d += MathF.Tau;
+        else if (d > MathF.PI) d -= MathF.Tau;
+        return MathF.Abs(d);
+    }
 }
 
 // A route is a sequence of node LABELS. Positions come from BuiltInNodes when

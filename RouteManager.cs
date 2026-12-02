@@ -413,8 +413,7 @@ public sealed partial class RouteManager : IDisposable
         // off, and EnterFishingActive is what switches it back on.
         if (IsFishing)
         {
-            _fishApproachSince = DateTime.UtcNow;
-            _fishNavIssued     = false;
+            ResetFishApproach();
             SetState(BotState.FishingApproach);
             Plugin.ChatGui.Print($"[DiademGatherer] Resumed — heading back to {_fishHole.SpotName}.");
             return;
@@ -445,10 +444,8 @@ public sealed partial class RouteManager : IDisposable
         if (IsFishing)
         {
             _paused = false;
-            _nav.Stop();
             StopAutoHook("re-approaching");
-            _fishApproachSince = DateTime.UtcNow;
-            _fishNavIssued     = false;
+            ResetFishApproach();
             Plugin.ChatGui.Print($"[DiademGatherer] Re-approaching {_fishHole.SpotName}.");
             SetState(BotState.FishingApproach);
             return;

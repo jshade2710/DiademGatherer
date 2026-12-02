@@ -233,7 +233,13 @@ public sealed partial class RouteManager
     //   "…while jumping"    → we're already dismounted, just retry shortly.
     internal void OnErrorToast(ref Dalamud.Game.Text.SeStringHandling.SeString message, ref bool isHandled)
     {
-        if (!_running || _state != BotState.GatheringNode) return;
+        if (!_running) return;
+        if (_state == BotState.FishingActive)
+        {
+            OnFishingErrorToast(message.TextValue);
+            return;
+        }
+        if (_state != BotState.GatheringNode) return;
 
         var text = message.TextValue;
         if (text.Contains("in flight", StringComparison.OrdinalIgnoreCase))

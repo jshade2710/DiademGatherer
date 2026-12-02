@@ -24,6 +24,10 @@ public sealed class SkillCaster
     public const uint GeneralActionMountRoulette = 9;
     public const uint GeneralActionDismount      = 23;
 
+    // Fisher's "Quit" action (reels in and puts the rod away). Hard-coded by ID
+    // so it works regardless of client language.
+    public const uint QuitFishingActionId        = 299;
+
     private static readonly string[] MinBurst =
         { "King's Yield II", "Nald'thal's Tidings", "Mountaineer's Gift II", "Mountaineer's Gift I" };
     private static readonly string[] BtnBurst =
@@ -118,6 +122,17 @@ public sealed class SkillCaster
         var am = ActionManager.Instance();
         if (am == null) return;
         am->UseAction(ActionType.GeneralAction, GeneralActionDismount);
+    }
+
+    // Reel in and put away the fishing rod so the character is free to walk,
+    // mount, or leave the duty. While a line is out (or in post-catch stance),
+    // movement and mounting are locked until Quit completes.
+    public static unsafe bool TryQuitFishing()
+    {
+        var am = ActionManager.Instance();
+        if (am == null || am->GetActionStatus(ActionType.Action, QuitFishingActionId) != 0)
+            return false;
+        return am->UseAction(ActionType.Action, QuitFishingActionId);
     }
 
     // Fire an action at a specific target (e.g. the Aetheromatic Auger).

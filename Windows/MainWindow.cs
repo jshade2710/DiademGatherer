@@ -229,7 +229,7 @@ public sealed class MainWindow : Window
         // from the game's own FishingSpot sheet, which is exact; this covers a
         // client where the place name doesn't match (non-English) or a mesh that
         // won't resolve.
-        var recorded = Cfg.TryGetFishingSpot(hole.Label, out var spot);
+        var recordedSpot = Cfg.GetRecordedFishingSpot(hole.Label);
         if (ImGui.Button($"Record this spot##frec"))
         {
             var me = Plugin.ObjectTable.LocalPlayer;
@@ -239,30 +239,40 @@ public sealed class MainWindow : Window
             }
             else
             {
-                Cfg.SetFishingSpot(hole.Label, me.Position);
+                var lineOut = Plugin.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Fishing];
+                Cfg.SetFishingSpot(hole.Label, me.Position, me.Rotation, verified: lineOut);
                 Cfg.Save();
                 Plugin.ChatGui.Print(
                     $"[DiademGatherer] Recorded {hole.SpotName} at " +
-                    $"<{me.Position.X:F1}, {me.Position.Y:F1}, {me.Position.Z:F1}>.");
+                    $"<{me.Position.X:F1}, {me.Position.Y:F1}, {me.Position.Z:F1}> " +
+                    $"(facing {SavedVector3.CompassLabel(me.Rotation)}).");
             }
         }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(
             "Only needed if the automatic lookup fails.\n"
-            + "Stand IN the hole (where you can cast) and press this.");
+            + "Stand IN the hole facing the water (or while casting) and press this.");
 
-        if (recorded)
+        if (recordedSpot != null)
         {
             ImGui.SameLine();
             if (ImGui.Button("Clear##frecclr"))
             {
-                Cfg.RecordedFishingSpots.Remove(hole.Label);
+                Cfg.ClearFishingSpot(hole.Label);
                 Cfg.Save();
             }
-            ImGui.TextDisabled($"override: <{spot.X:F1}, {spot.Y:F1}, {spot.Z:F1}>");
+            var facing = recordedSpot.Heading is { } rh
+                ? $" · facing {SavedVector3.CompassLabel(rh)}{(recordedSpot.HeadingVerified ? " ✓" : "")}"
+                : " · auto-face";
+            ImGui.TextDisabled($"override: <{recordedSpot.X:F1}, {recordedSpot.Y:F1}, {recordedSpot.Z:F1}>{facing}");
+        }
+        else if (Cfg.LearnedFishingMainSpots.TryGetValue(hole.Label, out var learnedMain)
+                 && learnedMain.Heading is { } lh)
+        {
+            ImGui.TextDisabled($"position: from game data (learned facing {SavedVector3.CompassLabel(lh)} ✓)");
         }
         else
         {
-            ImGui.TextDisabled("position: from the game's fishing-spot data");
+            ImGui.TextDisabled("position: from the game's fishing-spot data (auto-faces water)");
         }
     }
 
@@ -271,7 +281,7 @@ public sealed class MainWindow : Window
     // to reset the fish, so without these the bot stays put rather than fake it.
     private void DrawShuffleSpots(DiademData.FishingHole hole)
     {
-        var points = Cfg.GetShufflePoints(hole.Label);
+        var points = Cfg.GetShuffleSavedPoints(hole.Label);
 
         if (ImGui.Button("Add shuffle spot##fshadd"))
         {
@@ -282,16 +292,21 @@ public sealed class MainWindow : Window
             }
             else
             {
-                Cfg.AddShufflePoint(hole.Label, me.Position);
+                var lineOut = Plugin.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Fishing];
+                Cfg.AddShufflePoint(hole.Label, me.Position, me.Rotation, verified: lineOut);
                 Cfg.Save();
+                points = Cfg.GetShuffleSavedPoints(hole.Label);
                 Plugin.ChatGui.Print(
-                    $"[DiademGatherer] Shuffle spot {points.Count + 1} for {hole.SpotName} at " +
-                    $"<{me.Position.X:F1}, {me.Position.Y:F1}, {me.Position.Z:F1}>.");
+                    $"[DiademGatherer] Shuffle spot {points.Count} for {hole.SpotName} at " +
+                    $"<{me.Position.X:F1}, {me.Position.Y:F1}, {me.Position.Z:F1}> " +
+                    $"(facing {SavedVector3.CompassLabel(me.Rotation)}).");
             }
         }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(
             "Stand somewhere further down the island where you can still cast into\n"
-            + "this hole, and press this. Two or three spots well apart is plenty.\n"
+            + "this hole (ideally facing the water or mid-cast), and press this.\n"
+            + "Existing spots without a saved heading automatically solve and learn\n"
+            + "the water direction on arrival.\n"
             + "The bot rotates: main spot → spot 1 → spot 2 → … → main spot.");
 
         ImGui.SameLine();
@@ -307,10 +322,13 @@ public sealed class MainWindow : Window
             if (ImGui.SmallButton($"x##fshdel{i}")) remove = i;
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove this spot");
             ImGui.SameLine();
+            var facing = p.Heading is { } ph
+                ? $" · {SavedVector3.CompassLabel(ph)}{(p.HeadingVerified ? " ✓" : "")}"
+                : " · auto-face";
             var dist = me2 is { } m
-                ? $" · {System.Numerics.Vector3.Distance(m, p):F0}y from you"
+                ? $" · {System.Numerics.Vector3.Distance(m, p.ToVector3()):F0}y from you"
                 : "";
-            ImGui.TextDisabled($"spot {i + 1}: <{p.X:F1}, {p.Y:F1}, {p.Z:F1}>{dist}");
+            ImGui.TextDisabled($"spot {i + 1}: <{p.X:F1}, {p.Y:F1}, {p.Z:F1}>{facing}{dist}");
         }
 
         if (remove is { } r && Cfg.FishingShufflePoints.TryGetValue(hole.Label, out var list))
@@ -366,10 +384,8 @@ public sealed class MainWindow : Window
         {
             ImGui.TextColored(Gray, "Rod");
             ImGui.SameLine(90);
-            if (Mgr.CurrentState == BotState.FishingActive)
-                ImGui.TextColored(Green, "AutoHook is driving");
-            else
-                ImGui.TextColored(Amber, "approaching the hole");
+            var rodStatus = Mgr.FishRodStatus;
+            ImGui.TextColored(rodStatus == "AutoHook is driving" ? Green : Amber, rodStatus);
 
             // The wariness shuffle: which spot we're on, and when we next move.
             ImGui.TextColored(Gray, "Spot");

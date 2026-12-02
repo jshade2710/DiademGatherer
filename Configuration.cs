@@ -69,6 +69,12 @@ public class Configuration : IPluginConfiguration
     // stand in the hole, press Record, and we'll fly to that instead.
     public Dictionary<string, SavedVector3> RecordedFishingSpots { get; set; } = new();
 
+    // When the main spot comes from the FishingSpot sheet (no manual override),
+    // remember the exact edge position + verified heading once a cast actually
+    // succeeds there, so returning from a shuffle or reinstance goes straight to
+    // the proven spot and angle without re-inching.
+    public Dictionary<string, SavedVector3> LearnedFishingMainSpots { get; set; } = new();
+
     public bool TryGetFishingSpot(string label, out Vector3 pos)
     {
         pos = Vector3.Zero;
@@ -77,8 +83,20 @@ public class Configuration : IPluginConfiguration
         return true;
     }
 
-    public void SetFishingSpot(string label, Vector3 pos)
-        => RecordedFishingSpots[label] = new SavedVector3(pos);
+    public SavedVector3? GetRecordedFishingSpot(string label)
+        => RecordedFishingSpots.TryGetValue(label, out var saved) ? saved : null;
+
+    public void SetFishingSpot(string label, Vector3 pos, float? heading = null, bool verified = false)
+    {
+        RecordedFishingSpots[label] = new SavedVector3(pos, heading, verified);
+        LearnedFishingMainSpots.Remove(label);
+    }
+
+    public void ClearFishingSpot(string label)
+    {
+        RecordedFishingSpots.Remove(label);
+        LearnedFishingMainSpots.Remove(label);
+    }
 
     // Extra places along the island that also fish the hole, recorded by hand.
     // The wariness shuffle rotates through these. A few yalms either side of the
@@ -92,11 +110,115 @@ public class Configuration : IPluginConfiguration
             ? list.Select(p => p.ToVector3()).ToList()
             : new List<Vector3>();
 
-    public void AddShufflePoint(string label, Vector3 pos)
+    public IReadOnlyList<SavedVector3> GetShuffleSavedPoints(string label)
+        => FishingShufflePoints.TryGetValue(label, out var list)
+            ? list
+            : Array.Empty<SavedVector3>();
+
+    public void AddShufflePoint(string label, Vector3 pos, float? heading = null, bool verified = false)
     {
         if (!FishingShufflePoints.TryGetValue(label, out var list))
             FishingShufflePoints[label] = list = new List<SavedVector3>();
-        list.Add(new SavedVector3(pos));
+        list.Add(new SavedVector3(pos, heading, verified));
+    }
+
+    public SavedVector3? GetStandMetadata(string label, int standIndex)
+    {
+        if (standIndex <= 0)
+        {
+            if (RecordedFishingSpots.TryGetValue(label, out var rec)) return rec;
+            if (LearnedFishingMainSpots.TryGetValue(label, out var learned)) return learned;
+            return null;
+        }
+
+        if (FishingShufflePoints.TryGetValue(label, out var list) && list.Count > 0)
+            return list[(standIndex - 1) % list.Count];
+
+        return null;
+    }
+
+    // Persist the heading (and, when we had to step closer to the cliff edge to
+    // cast, the working position) the instant a line actually enters the water.
+    public bool RememberWorkingFishingStand(string label, int standIndex, Vector3 pos, float heading, bool updatePos)
+    {
+        if (standIndex <= 0)
+        {
+            if (RecordedFishingSpots.TryGetValue(label, out var rec))
+            {
+                var changed = !rec.HeadingVerified
+                           || rec.Heading == null
+                           || SavedVector3.AngleDistance(rec.Heading.Value, heading) > 0.05f
+                           || (updatePos && Vector3.Distance(rec.ToVector3(), pos) <= 8f);
+                if (!changed) return false;
+
+                if (updatePos && Vector3.Distance(rec.ToVector3(), pos) <= 8f)
+                {
+                    rec.X = pos.X; rec.Y = pos.Y; rec.Z = pos.Z;
+                }
+                rec.Heading         = heading;
+                rec.HeadingVerified = true;
+                Save();
+                return true;
+            }
+
+            if (LearnedFishingMainSpots.TryGetValue(label, out var prev)
+                && prev.HeadingVerified
+                && !updatePos
+                && prev.Heading != null
+                && SavedVector3.AngleDistance(prev.Heading.Value, heading) <= 0.05f)
+                return false;
+
+            var savePos = !updatePos && LearnedFishingMainSpots.TryGetValue(label, out var existing)
+                ? existing.ToVector3()
+                : pos;
+            LearnedFishingMainSpots[label] = new SavedVector3(savePos, heading, verified: true);
+            Save();
+            return true;
+        }
+
+        if (!FishingShufflePoints.TryGetValue(label, out var list) || list.Count == 0)
+            return false;
+
+        var entry = list[(standIndex - 1) % list.Count];
+        var needsSave = !entry.HeadingVerified
+                     || entry.Heading == null
+                     || SavedVector3.AngleDistance(entry.Heading.Value, heading) > 0.05f
+                     || (updatePos && Vector3.Distance(entry.ToVector3(), pos) <= 8f);
+        if (!needsSave) return false;
+
+        if (updatePos && Vector3.Distance(entry.ToVector3(), pos) <= 8f)
+        {
+            entry.X = pos.X; entry.Y = pos.Y; entry.Z = pos.Z;
+        }
+        entry.Heading         = heading;
+        entry.HeadingVerified = true;
+        Save();
+        return true;
+    }
+
+    public void InvalidateFishingHeading(string label, int standIndex)
+    {
+        if (standIndex <= 0)
+        {
+            if (RecordedFishingSpots.TryGetValue(label, out var rec) && rec.HeadingVerified)
+            {
+                rec.HeadingVerified = false;
+                Save();
+            }
+            if (LearnedFishingMainSpots.Remove(label))
+                Save();
+            return;
+        }
+
+        if (FishingShufflePoints.TryGetValue(label, out var list) && list.Count > 0)
+        {
+            var entry = list[(standIndex - 1) % list.Count];
+            if (entry.HeadingVerified)
+            {
+                entry.HeadingVerified = false;
+                Save();
+            }
+        }
     }
 
     // ── Scrip shopping at Enie during reinstance ──────────────────────────────

@@ -714,6 +714,19 @@ public static unsafe class GameUiHelper
         me->SetRotation(MathF.Atan2(dx, dz));
     }
 
+    // Turn the local player to face an explicit world heading (radians, 0 = +Z
+    // south, +π/2 = +X east). Used to square up to a fishing cliff/hole after
+    // walking along a ledge or stepping up to the rim.
+    public static bool SetPlayerRotation(float headingRadians)
+    {
+        var ctrl = Control.Instance();
+        if (ctrl == null) return false;
+        var me = ctrl->LocalPlayer;
+        if (me == null) return false;
+        me->SetRotation(headingRadians);
+        return true;
+    }
+
     // ── Addon probe (Troubleshooting button) ───────────────────────────────────
     // An addon's numbers live in AtkValues at fixed indices, and those indices are
     // pure layout — there is no way to derive them, only to read them off a live
