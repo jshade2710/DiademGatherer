@@ -26,17 +26,26 @@ public static class DiagnosticsReport
     // whether our Debug lines reach the log at all. Serilog's LogEventLevel:
     // 0 Verbose, 1 Debug, 2 Information, 3 Warning, 4 Error, 5 Fatal.
     // Null when it can't be read.
+    private static int?     _logLevelCache;
+    private static DateTime _logLevelCheckedAt = DateTime.MinValue;
+    private static readonly TimeSpan LogLevelCacheTtl = TimeSpan.FromSeconds(5);
+
     public static int? DalamudLogLevel()
     {
+        var now = DateTime.UtcNow;
+        if (now - _logLevelCheckedAt < LogLevelCacheTtl) return _logLevelCache;
+        _logLevelCheckedAt = now;
+
         try
         {
             var cfg = Path.Combine(XivLauncherDir, "dalamudConfig.json");
-            if (!File.Exists(cfg)) return null;
+            if (!File.Exists(cfg)) { _logLevelCache = null; return null; }
             using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(cfg));
-            return doc.RootElement.TryGetProperty("LogLevel", out var v) && v.TryGetInt32(out var i)
+            _logLevelCache = doc.RootElement.TryGetProperty("LogLevel", out var v) && v.TryGetInt32(out var i)
                 ? i : null;
+            return _logLevelCache;
         }
-        catch { return null; }
+        catch { _logLevelCache = null; return null; }
     }
 
     public static string LogLevelName(int? level) => level switch
@@ -95,33 +104,44 @@ public static class DiagnosticsReport
         sb.AppendLine($"loop route         : {cfg.LoopRoute}");
         sb.AppendLine($"score cap          : {cfg.MaxAccumulatedScore}");
         sb.AppendLine($"learned spots      : {cfg.LearnedNodeSpotSets.Count} nodes");
+        var fishHole = DiademData.FishingHoleByLabel(cfg.FishingHoleLabel);
         var ahPresetDesc = cfg.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(cfg.FishingHoleLabel)
             ? "built-in temporary"
             : $"\"{cfg.AutoHookPreset}\"";
         sb.AppendLine($"fishing hole       : {cfg.FishingHoleLabel} (preset {ahPresetDesc})");
-        var recSpot = cfg.GetRecordedFishingSpot(cfg.FishingHoleLabel);
-        if (recSpot != null)
+        if (fishHole.BuiltInStands is { Count: > 0 } builtIn)
         {
-            var h = recSpot.Heading is { } rh
-                ? $"facing {SavedVector3.CompassLabel(rh)}{(recSpot.HeadingVerified ? " (verified)" : "")}"
-                : "auto-face";
-            sb.AppendLine($"fishing main spot  : override <{recSpot}> ({h})");
-        }
-        else if (cfg.LearnedFishingMainSpots.TryGetValue(cfg.FishingHoleLabel, out var learnedMain))
-        {
-            var h = learnedMain.Heading is { } lh
-                ? $"facing {SavedVector3.CompassLabel(lh)}{(learnedMain.HeadingVerified ? " (verified)" : "")}"
-                : "auto-face";
-            sb.AppendLine($"fishing main spot  : learned <{learnedMain}> ({h})");
+            sb.AppendLine($"fishing stands     : built-in ({builtIn.Count} verified spots)");
         }
         else
         {
-            sb.AppendLine("fishing main spot  : sheet default");
+            var recSpot = cfg.GetRecordedFishingSpot(cfg.FishingHoleLabel);
+            if (recSpot != null)
+            {
+                var h = recSpot.Heading is { } rh
+                    ? $"facing {SavedVector3.CompassLabel(rh)}{(recSpot.HeadingVerified ? " (verified)" : "")}"
+                    : "auto-face";
+                sb.AppendLine($"fishing main spot  : override <{recSpot}> ({h})");
+            }
+            else if (cfg.LearnedFishingMainSpots.TryGetValue(cfg.FishingHoleLabel, out var learnedMain))
+            {
+                var h = learnedMain.Heading is { } lh
+                    ? $"facing {SavedVector3.CompassLabel(lh)}{(learnedMain.HeadingVerified ? " (verified)" : "")}"
+                    : "auto-face";
+                sb.AppendLine($"fishing main spot  : learned <{learnedMain}> ({h})");
+            }
+            else
+            {
+                sb.AppendLine("fishing main spot  : sheet default");
+            }
         }
         if (plugin.RouteManager.IsFishing)
             sb.AppendLine($"fishing state      : stand {plugin.RouteManager.FishStandIndex}, rod={plugin.RouteManager.FishRodStatus}");
+        var shuffleCount = fishHole.BuiltInStands is { Count: > 0 } bs
+            ? Math.Max(0, bs.Count - 1)
+            : cfg.GetShuffleSavedPoints(cfg.FishingHoleLabel).Count;
         sb.AppendLine($"fish reposition    : {cfg.FishReposition} ({cfg.FishRepositionMinutes} min, "
-                    + $"{cfg.GetShuffleSavedPoints(cfg.FishingHoleLabel).Count} shuffle spots)");
+                    + $"{shuffleCount} shuffle spots)");
         sb.AppendLine();
 
         sb.AppendLine($"--- last {MaxLines} log lines ---");

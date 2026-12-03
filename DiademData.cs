@@ -243,21 +243,30 @@ public static class DiademData
         string Tug,          // the target's tug, and therefore its hookset
         string BiteWindow,   // seconds after Cast in which the target can bite
         string UmbralFish,   // the weather-only fish that shares this hole
-        string UmbralWeather)
+        string UmbralWeather,
+        IReadOnlyList<SavedVector3>? BuiltInStands = null) // locked verified stand points (0 = main, 1..N = shuffle)
     {
+        public bool HasBuiltInStands => BuiltInStands is { Count: > 0 };
         public override string ToString() => $"{SpotName} — {TargetFish}";
     }
 
     // Sweatfish is the default: at 3450+ gathering a Triple Hook lands seven of
     // them, and unlike the mooch-based holes it needs no predator fish, which
     // makes it both the highest-throughput option and much the most reliable one
-    // to automate.
+    // to automate. Ships with three verified standing points (main + 2 shuffles)
+    // along Blustery Cloudtop so no manual recording is needed.
     public static readonly FishingHole Sweatfish = new(
         Label: "Sweatfish", SpotName: "Blustery Cloudtop",
         TargetFish: "Grade 4 Artisanal Skybuilders' Sweatfish",
         Bait: "Diadem Hoverworm", PointsEach: 106, ScripsEach: 17,
         Tug: "! (light) — Precision Hookset", BiteWindow: "14-24s",
-        UmbralFish: "Artisanal Marrella (512 pts)", UmbralWeather: "Umbral Duststorms");
+        UmbralFish: "Artisanal Marrella (512 pts)", UmbralWeather: "Umbral Duststorms",
+        BuiltInStands: new SavedVector3[]
+        {
+            new(new Vector3(535.60706f, 191.0074f,  -548.8586f),  heading: -1.9634957f, verified: true),
+            new(new Vector3(529.71796f, 192.27776f, -532.15894f), heading: -2.3561947f, verified: true),
+            new(new Vector3(519.66895f, 193.37624f, -522.6303f),  heading: -1.9634957f, verified: true),
+        });
 
     public static readonly FishingHole LightningChaser = new(
         Label: "Lightning Chaser", SpotName: "Windswept Cloudtop",

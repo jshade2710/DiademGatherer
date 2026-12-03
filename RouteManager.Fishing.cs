@@ -237,6 +237,14 @@ public sealed partial class RouteManager
 
     private Vector3? ResolveFishingSpot(DiademData.FishingHole hole)
     {
+        if (hole.BuiltInStands is { Count: > 0 } builtIn)
+        {
+            var pos = builtIn[0].ToVector3();
+            Plugin.Log.Information($"[DiademGatherer] Using the built-in main spot for {hole.SpotName}: " +
+                                   $"<{pos.X:F1}, {pos.Y:F1}, {pos.Z:F1}> ({builtIn.Count} stands).");
+            return pos;
+        }
+
         if (_config.TryGetFishingSpot(hole.Label, out var recorded))
         {
             Plugin.Log.Information($"[DiademGatherer] Using the recorded spot for {hole.SpotName}: " +
@@ -300,10 +308,23 @@ public sealed partial class RouteManager
 
     // ── Standing positions ─────────────────────────────────────────────────────
 
-    private int StandCount => 1 + _config.GetShufflePoints(_fishHole.Label).Count;
+    private int StandCount
+        => _fishHole.BuiltInStands is { Count: > 0 } builtIn
+            ? builtIn.Count
+            : 1 + _config.GetShufflePoints(_fishHole.Label).Count;
+
+    private SavedVector3? GetStandMetadata(int index)
+    {
+        if (_fishHole.BuiltInStands is { Count: > 0 } builtIn)
+            return builtIn[Math.Max(0, index) % builtIn.Count];
+        return _config.GetStandMetadata(_fishHole.Label, index);
+    }
 
     private Vector3 StandPoint(int index)
     {
+        if (_fishHole.BuiltInStands is { Count: > 0 } builtIn)
+            return builtIn[Math.Max(0, index) % builtIn.Count].ToVector3();
+
         if (index <= 0)
         {
             // Prefer a manual override or a learned working edge point over the
@@ -1153,7 +1174,7 @@ public sealed partial class RouteManager
         _fishHeadingCursor = 0;
         _fishWaterGeom     = SolveWaterGeometry(here);
 
-        var meta = _config.GetStandMetadata(_fishHole.Label, _fishStandIndex);
+        var meta = GetStandMetadata(_fishStandIndex);
 
         // 1. A heading where a cast has previously succeeded at this spot wins.
         if (meta is { Heading: { } hVer, HeadingVerified: true })
@@ -1275,8 +1296,10 @@ public sealed partial class RouteManager
             if (_fishStartTries >= MaxFishStartTries)
             {
                 // Whatever heading was cached for this spot didn't work; clear
-                // its verified flag so next visit re-solves fresh.
-                _config.InvalidateFishingHeading(_fishHole.Label, _fishStandIndex);
+                // its verified flag so next visit re-solves fresh (built-in
+                // stands are immutable truth and aren't overwritten).
+                if (!_fishHole.HasBuiltInStands)
+                    _config.InvalidateFishingHeading(_fishHole.Label, _fishStandIndex);
 
                 if (_fishStandIndex != 0)
                 {
@@ -1471,10 +1494,11 @@ public sealed partial class RouteManager
                 if (Plugin.ObjectTable.LocalPlayer is { } lp)
                 {
                     _fishCurrentHeading = lp.Rotation;
-                    var learned = _config.RememberWorkingFishingStand(
-                        _fishHole.Label, _fishStandIndex, lp.Position, lp.Rotation,
-                        updatePos: _fishInchedThisStay);
-                    if (_fishInchedThisStay)
+                    var learned = !_fishHole.HasBuiltInStands
+                               && _config.RememberWorkingFishingStand(
+                                      _fishHole.Label, _fishStandIndex, lp.Position, lp.Rotation,
+                                      updatePos: _fishInchedThisStay);
+                    if (_fishInchedThisStay && !_fishHole.HasBuiltInStands)
                     {
                         _fishStand = lp.Position;
                         if (_fishStandIndex == 0) _fishSpot = lp.Position;

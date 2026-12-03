@@ -97,11 +97,10 @@ public sealed class MainWindow : Window
             return;
         }
 
-        // Idle: status + config + start.
+        // Idle: status + mode + options + start.
         var inDiadem = Plugin.ClientState.TerritoryType == DiademData.DiademTerritoryId;
         StatusBadge("READY", Gray, inDiadem ? "in the Diadem" : "not in the Diadem");
-
-        Section("Job");
+        ImGui.Spacing();
         DrawModeSelector();
 
         if (Cfg.Mode == GatheringMode.Fishing)
@@ -110,23 +109,30 @@ public sealed class MainWindow : Window
             DrawFishingPanel();
         }
 
-        Section("Quick Options");
-        Toggle("Certify loot at Flotpassant", () => Cfg.EnableCertification, v => Cfg.EnableCertification = v,
-            "During each reinstance: Auto-submit + Request Inspection on the miner, botanist and fisher "
-            + "tabs before shopping / re-entering.");
-
-        // Neither of these means anything while fishing: there is no cycle to
-        // loop, and Fisher cannot use the Auger at all (nor does fishing charge
-        // it), so showing them switched on would just be a lie.
-        if (Cfg.Mode != GatheringMode.Fishing)
+        Section("Options");
+        if (ImGui.BeginTable("##qopts", 2, ImGuiTableFlags.SizingStretchSame))
         {
-            Toggle("Loop route", () => Cfg.LoopRoute, v => Cfg.LoopRoute = v, "Repeat the cycle indefinitely.");
-            Toggle("Auger priority monsters", () => Cfg.UseAuger, v => Cfg.UseAuger = v,
-                "Shoot the Aetheromatic Auger at priority monsters (Icetrap first) after gathers and on the R6 detour.");
-        }
+            ImGui.TableNextRow();
+            ImGui.TableSetColumnIndex(0);
+            Toggle("Certify loot", () => Cfg.EnableCertification, v => Cfg.EnableCertification = v,
+                "During each reinstance: Auto-submit + Request Inspection at Flotpassant "
+                + "before shopping / re-entering.");
+            ImGui.TableSetColumnIndex(1);
+            Toggle("Auto-reinstance", () => Cfg.AutoReinstance, v => Cfg.AutoReinstance = v,
+                "Leave and re-enter the Diadem via Aurvael when the instance timer hits the limit.");
 
-        Toggle("Auto-reinstance", () => Cfg.AutoReinstance, v => Cfg.AutoReinstance = v,
-            "Leave and re-enter the Diadem via Aurvael when the instance timer hits the limit.");
+            if (Cfg.Mode != GatheringMode.Fishing)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                Toggle("Loop route", () => Cfg.LoopRoute, v => Cfg.LoopRoute = v,
+                    "Repeat the cycle indefinitely.");
+                ImGui.TableSetColumnIndex(1);
+                Toggle("Auger monsters", () => Cfg.UseAuger, v => Cfg.UseAuger = v,
+                    "Shoot the Aetheromatic Auger at priority monsters (Icetrap first) after gathers and on the R6 detour.");
+            }
+            ImGui.EndTable();
+        }
 
         ImGui.Spacing();
         ImGui.Separator();
@@ -168,12 +174,13 @@ public sealed class MainWindow : Window
         return false;
     }
 
-    // Fishing config. Short on purpose: the rotation lives in AutoHook, so the
-    // only decisions here are which hole and which preset.
+    // Fishing config. Compact: hole picker, wariness timer, preset, and (only
+    // for holes without built-in stands) a collapsed spot recorder.
     private void DrawFishingPanel()
     {
         var hole = DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel);
 
+        ImGui.SetNextItemWidth(220);
         if (ImGui.BeginCombo("Hole##fhole", hole.Label))
         {
             foreach (var h in DiademData.FishingHoles)
@@ -191,23 +198,26 @@ public sealed class MainWindow : Window
             }
             ImGui.EndCombo();
         }
+        ImGui.TextDisabled($"{hole.SpotName} · {hole.PointsEach} pts · {hole.Bait}");
 
-        ImGui.TextDisabled($"{hole.SpotName} · {hole.PointsEach} pts each · {hole.Tug}");
-        ImGui.TextDisabled($"bites {hole.BiteWindow} · bait {hole.Bait}");
-
-        Toggle("Move when the fish grow wary", () => Cfg.FishReposition, v => Cfg.FishReposition = v,
-            "Fish stop biting as readily for a fisher who never moves. On a timer, move to the next "
-            + "recorded shuffle spot. A few yalms is NOT enough — record spots well down the island.");
+        ImGui.Spacing();
+        Toggle("Move when fish grow wary", () => Cfg.FishReposition, v => Cfg.FishReposition = v,
+            "Fish stop biting as readily for a fisher who never moves. On a timer, rotate to the next stand point.");
+        if (hole.BuiltInStands is { Count: > 0 } builtIn)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled($"({builtIn.Count} built-in spots)");
+        }
         if (Cfg.FishReposition)
         {
+            ImGui.SetNextItemWidth(220);
             int mins = Cfg.FishRepositionMinutes;
             if (ImGui.SliderInt("Move after (min)##fwary", ref mins, 10, 90)) Cfg.FishRepositionMinutes = mins;
             if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Observed at about 45 minutes in the Diadem.");
-
-            DrawShuffleSpots(hole);
         }
 
+        ImGui.Spacing();
         var hasBuiltIn = DiademFishingPresets.HasBuiltIn(hole.Label);
         if (hasBuiltIn)
         {
@@ -225,16 +235,17 @@ public sealed class MainWindow : Window
                 var ok = gathering >= DiademFishingPresets.SweatfishMinGathering;
                 ImGui.TextColored(ok ? Green : Red,
                     ok
-                        ? $"temporary preset: built-in {hole.Label} · Gathering {gathering:N0} / {DiademFishingPresets.SweatfishMinGathering:N0} ✓"
-                        : $"built-in {hole.Label} requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering (currently {gathering:N0})");
+                        ? $"Gathering {gathering:N0} / {DiademFishingPresets.SweatfishMinGathering:N0} ✓ (temporary preset)"
+                        : $"Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering (currently {gathering:N0})");
             }
             else
             {
-                ImGui.TextDisabled($"temporary preset: built-in {hole.Label} (requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering on Fisher)");
+                ImGui.TextDisabled($"Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering on Fisher (temporary preset)");
             }
         }
         else
         {
+            ImGui.SetNextItemWidth(220);
             var preset = Cfg.AutoHookPreset;
             if (ImGui.InputText("AutoHook preset##fpreset", ref preset, 128))
                 Cfg.AutoHookPreset = preset;
@@ -246,19 +257,23 @@ public sealed class MainWindow : Window
                 + "AutoHook to something plain rather than trying to reproduce them.");
         }
 
-        ImGui.Spacing();
-        ImGui.TextColored(Gray, "Prerequisites");
-        IpcRow("vnavmesh", Mgr.NavmeshAvailable);
-        IpcRow("AutoHook", Mgr.AutoHookAvailable);
+        // Only show manual spot/shuffle recording for holes that don't ship
+        // with built-in verified stands.
+        if (!hole.HasBuiltInStands)
+        {
+            ImGui.Spacing();
+            var shuffleCount = Cfg.GetShuffleSavedPoints(hole.Label).Count;
+            if (ImGui.CollapsingHeader($"Spots & Shuffle ({shuffleCount} recorded)##fspots"))
+            {
+                DrawManualFishingSpots(hole);
+            }
+        }
+    }
 
-        ImGui.Spacing();
-
-        // Escape hatch for the spot lookup. Normally the hole's position comes
-        // from the game's own FishingSpot sheet, which is exact; this covers a
-        // client where the place name doesn't match (non-English) or a mesh that
-        // won't resolve.
+    private void DrawManualFishingSpots(DiademData.FishingHole hole)
+    {
         var recordedSpot = Cfg.GetRecordedFishingSpot(hole.Label);
-        if (ImGui.Button($"Record this spot##frec"))
+        if (ImGui.Button("Record main spot##frec"))
         {
             var me = Plugin.ObjectTable.LocalPlayer;
             if (me == null)
@@ -296,12 +311,15 @@ public sealed class MainWindow : Window
         else if (Cfg.LearnedFishingMainSpots.TryGetValue(hole.Label, out var learnedMain)
                  && learnedMain.Heading is { } lh)
         {
-            ImGui.TextDisabled($"position: from game data (learned facing {SavedVector3.CompassLabel(lh)} ✓)");
+            ImGui.TextDisabled($"main: game data (learned facing {SavedVector3.CompassLabel(lh)} ✓)");
         }
         else
         {
-            ImGui.TextDisabled("position: from the game's fishing-spot data (auto-faces water)");
+            ImGui.TextDisabled("main: game data (auto-faces water)");
         }
+
+        ImGui.Spacing();
+        DrawShuffleSpots(hole);
     }
 
     // Recorded places along the island that also fish this hole. The wariness
@@ -390,10 +408,6 @@ public sealed class MainWindow : Window
             if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Diadem cap is 3h — 150 min leaves margin.");
         }
-
-        ImGui.Spacing();
-        ImGui.TextColored(Gray, "Prerequisites");
-        IpcRow("vnavmesh", Mgr.NavmeshAvailable);
     }
 
     private void DrawRunningPanel()
@@ -480,17 +494,21 @@ public sealed class MainWindow : Window
     {
         if (Cfg.Mode == GatheringMode.Fishing)
         {
-            // No route to validate; what fishing needs instead is AutoHook and a
-            // preset name to hand it.
-            var hasPreset = !string.IsNullOrWhiteSpace(Cfg.AutoHookPreset);
-            var canFish   = Mgr.NavmeshAvailable && Mgr.AutoHookAvailable && hasPreset;
+            var hole       = DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel);
+            var useBuiltIn = Cfg.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(hole.Label);
+            var hasPreset  = useBuiltIn || !string.IsNullOrWhiteSpace(Cfg.AutoHookPreset);
+            var isFisher   = (Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0) == SkillCaster.FisherJobId;
+            var gathering  = useBuiltIn && isFisher ? ItemHelper.CurrentGatheringStat() : -1;
+            var lowGather  = useBuiltIn && isFisher && gathering >= 0 && gathering < DiademFishingPresets.SweatfishMinGathering;
+            var canFish    = Mgr.NavmeshAvailable && Mgr.AutoHookAvailable && hasPreset && !lowGather;
 
             if (!canFish) ImGui.BeginDisabled();
             if (AccentButton("Start Fishing##start", GoBtn, new Vector2(-1, 34))) Mgr.Start();
             if (!canFish) ImGui.EndDisabled();
 
-            if (!Mgr.NavmeshAvailable)      ImGui.TextColored(Red,   "vnavmesh not connected.");
+            if (!Mgr.NavmeshAvailable)       ImGui.TextColored(Red,   "vnavmesh not connected.");
             else if (!Mgr.AutoHookAvailable) ImGui.TextColored(Red,   "AutoHook not loaded — it does the fishing.");
+            else if (lowGather)              ImGui.TextColored(Red,   $"Need {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering for built-in Sweatfish (have {gathering:N0}).");
             else if (!hasPreset)             ImGui.TextColored(Amber, "Set the AutoHook preset name first.");
             return;
         }
@@ -628,9 +646,6 @@ public sealed class MainWindow : Window
         if (ImGui.SliderInt("Stop at class score##maxscore", ref max, 100_000, 1_000_000)) Cfg.MaxAccumulatedScore = max;
         if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip("Retire a class once its accumulated score reaches this (cap 500,000).");
-
-        ImGui.Spacing();
-        IpcRow("Artisan", _plugin.CraftingManager.ArtisanAvailable);
     }
 
     private void DrawCraftControls(CraftingManager cm)
@@ -663,44 +678,43 @@ public sealed class MainWindow : Window
     {
         ImGui.Spacing();
 
-        Section("Routes");
-        DrawAdvanced();
+        if (ImGui.CollapsingHeader("Routes##setroutes", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            DrawAdvanced();
+            ImGui.Spacing();
+        }
 
-        ImGui.Spacing();
-        Section("Crafting");
-        DrawCraftSettings();
+        if (ImGui.CollapsingHeader("Crafting##setcraft", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            DrawCraftSettings();
+            ImGui.Spacing();
+        }
 
-        ImGui.Spacing();
-        Section("Repair");
-        DrawRepairSettings();
+        if (ImGui.CollapsingHeader("Repair##setrepair", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            DrawRepairSettings();
+            ImGui.Spacing();
+        }
 
-        ImGui.Spacing();
-        Section("Troubleshooting");
-        DrawDiagnostics();
+        if (ImGui.CollapsingHeader("Troubleshooting##setdiag"))
+        {
+            ImGui.Spacing();
+            DrawDiagnostics();
+        }
     }
 
     // One-click report to attach to a bug report — Dalamud's own log interleaves
     // every plugin, which is too noisy to send.
     private void DrawDiagnostics()
     {
-        ImGui.TextWrapped("If something goes wrong, save a report and attach it to the issue. "
-                        + "It holds this plugin's recent log lines and your settings — no account details.");
-        ImGui.Spacing();
-
-        // The most useful lines are logged at Debug, and Dalamud's log level is a
-        // global setting — so warn before someone sends a report missing the very
-        // detail that would explain their problem.
         if (!DiagnosticsReport.DebugCaptured)
         {
             var lvl = DiagnosticsReport.LogLevelName(DiagnosticsReport.DalamudLogLevel());
-            ImGui.TextColored(Amber, $"Dalamud's log level is {lvl}.");
-            ImGui.TextWrapped("Reports will be missing the approach and gathering detail. "
-                            + "For a useful report set it to Debug (Dalamud Settings → Log Level), "
-                            + "reproduce the problem, then save.");
+            ImGui.TextColored(Amber, $"Dalamud log level is {lvl} — set to Debug for full detail.");
             ImGui.Spacing();
         }
 
-        if (AccentButton("Save Log Report##savelog", ActionBtn, new Vector2(190, 0)))
+        if (AccentButton("Save Log Report##savelog", ActionBtn, new Vector2(165, 0)))
         {
             try
             {
@@ -715,12 +729,11 @@ public sealed class MainWindow : Window
             }
         }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Writes the report next to the plugin config and copies its path to the clipboard.");
+            ImGui.SetTooltip("Saves this plugin's recent log lines and settings (no account details)\n"
+                           + "next to the plugin config and copies the path to your clipboard.");
 
-        ImGui.Spacing();
-        ImGui.TextWrapped("Score cap not matching what's on screen? Open the window it should read "
-                        + "(Potkin's turn-in, or Flotpassant's appraisal), pick the class tab, then dump it.");
-        if (AccentButton("Dump Score Windows##dumpscore", ActionBtn, new Vector2(190, 0)))
+        ImGui.SameLine();
+        if (AccentButton("Dump Score Windows##dumpscore", ActionBtn, new Vector2(165, 0)))
         {
             try
             {
@@ -737,12 +750,13 @@ public sealed class MainWindow : Window
             }
         }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Appends every value and on-screen string from the score windows to score-dump.txt.");
+            ImGui.SetTooltip("With Potkin's turn-in or Flotpassant's appraisal window open,\n"
+                           + "appends all AtkValues and visible text to score-dump.txt.");
 
         if (_lastReportPath == null) return;
 
-        ImGui.SameLine();
-        if (AccentButton("Open Folder##openlog", ActionBtn, new Vector2(130, 0)))
+        ImGui.Spacing();
+        if (AccentButton("Open Report Folder##openlog", ActionBtn, new Vector2(165, 0)))
         {
             try
             {
