@@ -208,15 +208,43 @@ public sealed class MainWindow : Window
             DrawShuffleSpots(hole);
         }
 
-        var preset = Cfg.AutoHookPreset;
-        if (ImGui.InputText("AutoHook preset##fpreset", ref preset, 128))
-            Cfg.AutoHookPreset = preset;
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(
-            "The AutoHook preset that does the actual fishing.\n\n"
-            + "AutoHook matches this EXACTLY: case-sensitive, and it does not trim.\n"
-            + "If your preset's name has doubled or trailing spaces, rename it in\n"
-            + "AutoHook to something plain rather than trying to reproduce them.");
+        var hasBuiltIn = DiademFishingPresets.HasBuiltIn(hole.Label);
+        if (hasBuiltIn)
+        {
+            Toggle("Use built-in AutoHook preset", () => Cfg.UseBuiltInAutoHookPreset, v => Cfg.UseBuiltInAutoHookPreset = v,
+                $"Feeds the bundled {hole.Label} preset into AutoHook as a temporary preset while fishing\n"
+                + $"and removes it when you stop or leave the Diadem. Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering.");
+        }
+
+        if (hasBuiltIn && Cfg.UseBuiltInAutoHookPreset)
+        {
+            var isFisher  = (Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0) == SkillCaster.FisherJobId;
+            var gathering = isFisher ? ItemHelper.CurrentGatheringStat() : -1;
+            if (isFisher && gathering >= 0)
+            {
+                var ok = gathering >= DiademFishingPresets.SweatfishMinGathering;
+                ImGui.TextColored(ok ? Green : Red,
+                    ok
+                        ? $"temporary preset: built-in {hole.Label} · Gathering {gathering:N0} / {DiademFishingPresets.SweatfishMinGathering:N0} ✓"
+                        : $"built-in {hole.Label} requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering (currently {gathering:N0})");
+            }
+            else
+            {
+                ImGui.TextDisabled($"temporary preset: built-in {hole.Label} (requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering on Fisher)");
+            }
+        }
+        else
+        {
+            var preset = Cfg.AutoHookPreset;
+            if (ImGui.InputText("AutoHook preset##fpreset", ref preset, 128))
+                Cfg.AutoHookPreset = preset;
+            if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(
+                "The AutoHook preset that does the actual fishing.\n\n"
+                + "AutoHook matches this EXACTLY: case-sensitive, and it does not trim.\n"
+                + "If your preset's name has doubled or trailing spaces, rename it in\n"
+                + "AutoHook to something plain rather than trying to reproduce them.");
+        }
 
         ImGui.Spacing();
         ImGui.TextColored(Gray, "Prerequisites");

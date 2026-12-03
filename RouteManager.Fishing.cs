@@ -99,6 +99,7 @@ public sealed partial class RouteManager
     private int      _fishWalkJumps;
 
     private bool     _autoHookOn;
+    private bool     _autoHookTempPreset;
     private DateTime _fishLineLastOut = DateTime.MinValue;
     private DateTime _fishKickAt      = DateTime.MinValue;
     private int      _fishKicks;
@@ -1033,11 +1034,13 @@ public sealed partial class RouteManager
             return;
         }
 
+        var presetLabel = _config.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(_fishHole.Label)
+            ? "built-in temporary preset"
+            : $"preset \"{_config.AutoHookPreset}\"";
         Plugin.ChatGui.Print(
-            $"[DiademGatherer] In {_fishHole.SpotName} — handing the rod to AutoHook " +
-            $"(preset \"{_config.AutoHookPreset}\").");
+            $"[DiademGatherer] In {_fishHole.SpotName} — handing the rod to AutoHook ({presetLabel}).");
 
-        _autoHook.SelectPreset(_config.AutoHookPreset);
+        ApplyFishingPreset();
         _autoHook.Enable();
         _autoHookOn = true;
 
@@ -1547,16 +1550,43 @@ public sealed partial class RouteManager
         Plugin.Log.Warning($"[DiademGatherer] No line out for {FishIdleBeforeKick.TotalSeconds:F0}s — " +
                            $"re-facing {SavedVector3.CompassLabel(_fishCurrentHeading)} and re-kicking AutoHook.");
         GameUiHelper.SetPlayerRotation(_fishCurrentHeading);
-        _autoHook.SelectPreset(_config.AutoHookPreset);
+        ApplyFishingPreset();
         _autoHook.Enable();
         _autoHook.StartFishing();
     }
 
+    private void ApplyFishingPreset()
+    {
+        if (_config.UseBuiltInAutoHookPreset && DiademFishingPresets.TryGet(_fishHole.Label, out var encoded))
+        {
+            if (_autoHookTempPreset)
+                _autoHook.DeleteAllAnonymousPresets();
+
+            _autoHookTempPreset = _autoHook.CreateAndSelectAnonymousPreset(encoded);
+            if (_autoHookTempPreset) return;
+
+            Plugin.Log.Warning(
+                $"[DiademGatherer] Failed to load temporary AutoHook preset for {_fishHole.Label} — " +
+                $"falling back to saved preset \"{_config.AutoHookPreset}\".");
+        }
+
+        _autoHook.SelectPreset(_config.AutoHookPreset);
+    }
+
     private void StopAutoHook(string why)
     {
-        if (!_autoHookOn) return;
-        _autoHookOn = false;
-        Plugin.Log.Information($"[DiademGatherer] Switching AutoHook off ({why}).");
-        _autoHook.Disable();
+        if (!_autoHookOn && !_autoHookTempPreset) return;
+        if (_autoHookOn)
+        {
+            _autoHookOn = false;
+            Plugin.Log.Information($"[DiademGatherer] Switching AutoHook off ({why}).");
+            _autoHook.Disable();
+        }
+        if (_autoHookTempPreset)
+        {
+            _autoHookTempPreset = false;
+            Plugin.Log.Information($"[DiademGatherer] Removing temporary AutoHook preset ({why}).");
+            _autoHook.DeleteAllAnonymousPresets();
+        }
     }
 }

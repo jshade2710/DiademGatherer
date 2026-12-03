@@ -101,6 +101,15 @@ public static class ItemHelper
     // The game stores condition as 0..30000 (GBR reads it the same way, /300).
     public static unsafe int LowestEquippedCondition() => LowestEquippedCondition(out _);
 
+    // Player's current Gathering stat (BaseParam 72) from PlayerState; -1 if unavailable.
+    public static unsafe int CurrentGatheringStat()
+    {
+        var ps = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance();
+        if (ps == null) return -1;
+        var attrs = ps->Attributes;
+        return attrs.Length > 72 ? attrs[72] : -1;
+    }
+
     public static unsafe int LowestEquippedCondition(out uint worstItemId)
     {
         worstItemId = 0;

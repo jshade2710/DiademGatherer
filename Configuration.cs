@@ -50,11 +50,15 @@ public class Configuration : IPluginConfiguration
     // Which grade-4 hole to park on; see DiademData.FishingHoles.
     public string FishingHoleLabel { get; set; } = "Sweatfish";
 
-    // The AutoHook preset that actually fishes. AutoHook matches this EXACTLY
-    // and case-sensitively, and does not trim it, so a preset whose name carries
-    // doubled or trailing spaces has to be reproduced character for character.
-    // Renaming the preset in AutoHook to something plain is much the safer fix —
-    // the UI says so next to this field.
+    // Feed the plugin's bundled preset for the selected Diadem hole into
+    // AutoHook as a temporary (anonymous) preset via IPC, and delete it on
+    // stop/exit. When off, uses the manual AutoHookPreset name below.
+    public bool UseBuiltInAutoHookPreset { get; set; } = true;
+
+    // The AutoHook preset that actually fishes (used when UseBuiltInAutoHookPreset
+    // is off). AutoHook matches this EXACTLY and case-sensitively, and does not
+    // trim it, so a preset whose name carries doubled or trailing spaces has to
+    // be reproduced character for character.
     public string AutoHookPreset { get; set; } = "Diadem Sweatfish";
 
     // Fish grow wary of a fisher who never moves, and the bite rate falls off.

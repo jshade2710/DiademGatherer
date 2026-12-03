@@ -29,7 +29,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly NavmeshIPC    _navmesh;
     private readonly ArtisanIPC    _artisan;
-    private readonly AutoHookIPC   _autoHook = new();
+    private readonly AutoHookIPC   _autoHook;
 
     private readonly WindowSystem _windowSystem = new("DiademGatherer");
     private readonly MainWindow   _mainWindow;
@@ -52,8 +52,9 @@ public sealed class Plugin : IDalamudPlugin
         // switching the cap back on after someone deliberately switched it off.
         if (migrated) Configuration.Save();
 
-        _navmesh = new NavmeshIPC(PluginInterface);
-        _artisan = new ArtisanIPC(PluginInterface);
+        _navmesh  = new NavmeshIPC(PluginInterface);
+        _artisan  = new ArtisanIPC(PluginInterface);
+        _autoHook = new AutoHookIPC(PluginInterface);
 
         RouteManager    = new RouteManager(_navmesh, _autoHook, Configuration, new SkillCaster());
         CraftingManager = new CraftingManager(_artisan, _navmesh, Configuration);

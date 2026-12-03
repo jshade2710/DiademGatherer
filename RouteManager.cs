@@ -321,25 +321,56 @@ public sealed partial class RouteManager : IDisposable
         }
 
         var hole = DiademData.FishingHoleByLabel(_config.FishingHoleLabel);
+        var job  = Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0;
 
-        if (string.IsNullOrWhiteSpace(_config.AutoHookPreset))
+        string presetDesc;
+        if (_config.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(hole.Label))
         {
-            Plugin.ChatGui.PrintError(
-                "[DiademGatherer] No AutoHook preset set — fill it in on the Fishing panel. " +
-                "Without it AutoHook would fish whatever preset happened to be selected.");
-            return;
+            if (!_autoHook.IsIpcAvailable)
+            {
+                Plugin.ChatGui.PrintError(
+                    "[DiademGatherer] AutoHook's IPC isn't responding (update AutoHook, or turn off " +
+                    "\"Use built-in AutoHook preset\" to use a saved preset by name).");
+                return;
+            }
+
+            if (job == SkillCaster.FisherJobId)
+            {
+                var gathering = ItemHelper.CurrentGatheringStat();
+                if (gathering >= 0 && gathering < DiademFishingPresets.SweatfishMinGathering)
+                {
+                    Plugin.ChatGui.PrintError(
+                        $"[DiademGatherer] The built-in Sweatfish preset requires at least " +
+                        $"{DiademFishingPresets.SweatfishMinGathering:N0} Gathering (you have {gathering:N0}) " +
+                        "so Triple Hook lands 7 fish. Equip/meld/eat food to reach 3,450+ Gathering, " +
+                        "or turn off \"Use built-in AutoHook preset\" to use your own preset.");
+                    return;
+                }
+            }
+            presetDesc = "built-in temporary preset";
         }
-
-        // Catch a name mismatch here rather than discovering it two hours later.
-        // null = we couldn't read AutoHook's config, which is not a reason to
-        // refuse to start.
-        if (AutoHookIPC.PresetExists(_config.AutoHookPreset) == false)
+        else
         {
-            Plugin.ChatGui.PrintError(
-                $"[DiademGatherer] AutoHook has no preset named \"{_config.AutoHookPreset}\". " +
-                "The match is exact and case-sensitive, and trailing spaces count — check the name " +
-                "in AutoHook, or rename the preset to something plain.");
-            return;
+            if (string.IsNullOrWhiteSpace(_config.AutoHookPreset))
+            {
+                Plugin.ChatGui.PrintError(
+                    "[DiademGatherer] No AutoHook preset set — fill it in on the Fishing panel. " +
+                    "Without it AutoHook would fish whatever preset happened to be selected.");
+                return;
+            }
+
+            // Catch a name mismatch here rather than discovering it two hours later.
+            // null = we couldn't read AutoHook's config, which is not a reason to
+            // refuse to start.
+            if (AutoHookIPC.PresetExists(_config.AutoHookPreset) == false)
+            {
+                Plugin.ChatGui.PrintError(
+                    $"[DiademGatherer] AutoHook has no preset named \"{_config.AutoHookPreset}\". " +
+                    "The match is exact and case-sensitive, and trailing spaces count — check the name " +
+                    "in AutoHook, or rename the preset to something plain.");
+                return;
+            }
+            presetDesc = $"AutoHook preset \"{_config.AutoHookPreset}\"";
         }
 
         _route               = null;   // fishing has no route; see note above
@@ -353,7 +384,6 @@ public sealed partial class RouteManager : IDisposable
         if (Plugin.ClientState.TerritoryType == DiademData.DiademTerritoryId && _instanceEnteredAt == null)
             _instanceEnteredAt = DateTime.UtcNow;
 
-        var job = Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0;
         if (job != SkillCaster.FisherJobId)
             Plugin.ChatGui.PrintError(
                 "[DiademGatherer] Fishing expects FISHER — switch jobs or this run will just " +
@@ -361,7 +391,7 @@ public sealed partial class RouteManager : IDisposable
 
         Plugin.ChatGui.Print(
             $"[DiademGatherer] Starting fishing at {hole.SpotName} for {hole.TargetFish} " +
-            $"({hole.PointsEach} pts each) — AutoHook preset \"{_config.AutoHookPreset}\".");
+            $"({hole.PointsEach} pts each) — {presetDesc}.");
 
         if (Plugin.ClientState.TerritoryType != DiademData.DiademTerritoryId)
         {

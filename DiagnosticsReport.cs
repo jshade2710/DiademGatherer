@@ -95,7 +95,10 @@ public static class DiagnosticsReport
         sb.AppendLine($"loop route         : {cfg.LoopRoute}");
         sb.AppendLine($"score cap          : {cfg.MaxAccumulatedScore}");
         sb.AppendLine($"learned spots      : {cfg.LearnedNodeSpotSets.Count} nodes");
-        sb.AppendLine($"fishing hole       : {cfg.FishingHoleLabel} (preset \"{cfg.AutoHookPreset}\")");
+        var ahPresetDesc = cfg.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(cfg.FishingHoleLabel)
+            ? "built-in temporary"
+            : $"\"{cfg.AutoHookPreset}\"";
+        sb.AppendLine($"fishing hole       : {cfg.FishingHoleLabel} (preset {ahPresetDesc})");
         var recSpot = cfg.GetRecordedFishingSpot(cfg.FishingHoleLabel);
         if (recSpot != null)
         {

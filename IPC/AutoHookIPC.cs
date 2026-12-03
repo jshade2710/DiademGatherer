@@ -1,62 +1,110 @@
+using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
+
 namespace DiademGatherer.IPC;
 
-// AutoHook control surface.
+// AutoHook control surface via its EzIPC gates (verified against AutoHook 6.1.1.2):
+//   AutoHook.GetPluginState()                       → bool
+//   AutoHook.SetPluginState(bool)                   (action)
+//   AutoHook.StartFishing()                         (action)
+//   AutoHook.SetPreset(string)                      (action)
+//   AutoHook.CreateAndSelectAnonymousPreset(string) (action — temporary preset)
+//   AutoHook.DeleteAllAnonymousPresets()            (action — cleans up temp presets)
 //
-// Unlike vnavmesh and Artisan, AutoHook exposes NO IPC. It references ECommons'
-// EzIpcManager but registers no [EzIPC] methods, and the shipped DLL carries no
-// "AutoHook.*" call-gate labels at all — so there is nothing to subscribe to.
-// What it does register is slash commands, and Dalamud will dispatch those
-// plugin-to-plugin through ICommandManager.ProcessCommand.
-//
-// Commands used, verified against PunishXIV/AutoHook's AutoHook.cs:
-//   /ahpreset <name>  selects a preset by EXACT, CASE-SENSITIVE PresetName.
-//                     The argument is NOT trimmed — see PresetName below.
-//   /ahon  /ahoff     set Configuration.C.PluginEnabled.
-//   /ahstart          FishingSessionManager.Get().ManualStartFishing().
-//
-// Deliberately one-way: AutoHook reports no "am I running" state by any route,
-// so the fishing state machine infers progress from the game's own condition
-// flags rather than asking. See RouteManager.Fishing.cs.
+// Slash commands (/ahon, /ahoff, /ahstart, /ahpreset) are kept as a fallback
+// when IPC isn't answering (e.g. an older AutoHook build).
 public sealed class AutoHookIPC
 {
-    // AutoHook registers its handlers at load, so the presence of its commands
-    // is the availability probe. There is no InvokeFunc to try here, which is
-    // how the other two IPC wrappers answer this question.
-    public bool IsAvailable => Plugin.CommandManager.Commands.ContainsKey("/ahon");
+    private readonly ICallGateSubscriber<bool>?           _getPluginState;
+    private readonly ICallGateSubscriber<bool, object>?   _setPluginState;
+    private readonly ICallGateSubscriber<object>?         _startFishing;
+    private readonly ICallGateSubscriber<string, object>? _setPreset;
+    private readonly ICallGateSubscriber<string, object>? _createAndSelectAnonymousPreset;
+    private readonly ICallGateSubscriber<object>?         _deleteAllAnonymousPresets;
 
-    public bool Enable()      => Send("/ahon");
-    public bool Disable()     => Send("/ahoff");
-    public bool StartFishing() => Send("/ahstart");
+    private bool     _ipcAvailableCache;
+    private DateTime _ipcCheckedAt = DateTime.MinValue;
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(1);
 
-    // `name` must match the preset's PresetName byte for byte. AutoHook compares
-    // with an exact, case-sensitive equality and does not trim, so a preset named
-    // with stray double or trailing spaces can only be selected by reproducing
-    // them — which is why the config field warns about it rather than tidying the
-    // string up here. Silently trimming would turn "preset not found" into a run
-    // that fishes on whatever preset happened to be selected.
+    public AutoHookIPC(IDalamudPluginInterface pi)
+    {
+        _getPluginState                = pi.GetIpcSubscriber<bool>("AutoHook.GetPluginState");
+        _setPluginState                = pi.GetIpcSubscriber<bool, object>("AutoHook.SetPluginState");
+        _startFishing                  = pi.GetIpcSubscriber<object>("AutoHook.StartFishing");
+        _setPreset                     = pi.GetIpcSubscriber<string, object>("AutoHook.SetPreset");
+        _createAndSelectAnonymousPreset = pi.GetIpcSubscriber<string, object>("AutoHook.CreateAndSelectAnonymousPreset");
+        _deleteAllAnonymousPresets     = pi.GetIpcSubscriber<object>("AutoHook.DeleteAllAnonymousPresets");
+    }
+
+    // True when AutoHook's EzIPC gates are answering (cached briefly for UI Draw).
+    public bool IsIpcAvailable
+    {
+        get
+        {
+            var now = DateTime.UtcNow;
+            if (now - _ipcCheckedAt < CacheTtl) return _ipcAvailableCache;
+
+            _ipcCheckedAt = now;
+            try { _getPluginState!.InvokeFunc(); _ipcAvailableCache = true; }
+            catch { _ipcAvailableCache = false; }
+            return _ipcAvailableCache;
+        }
+    }
+
+    // True if AutoHook is loaded (either via EzIPC or legacy slash commands).
+    public bool IsAvailable
+        => IsIpcAvailable || Plugin.CommandManager.Commands.ContainsKey("/ahon");
+
+    public bool Enable()
+    {
+        if (TryIpc(() => _setPluginState!.InvokeAction(true), "SetPluginState(true)"))
+            return true;
+        return Send("/ahon");
+    }
+
+    public bool Disable()
+    {
+        if (TryIpc(() => _setPluginState!.InvokeAction(false), "SetPluginState(false)"))
+            return true;
+        return Send("/ahoff");
+    }
+
+    public bool StartFishing()
+    {
+        if (TryIpc(() => _startFishing!.InvokeAction(), "StartFishing"))
+            return true;
+        return Send("/ahstart");
+    }
+
+    // Select a saved preset by exact, case-sensitive name (untrimmed).
     public bool SelectPreset(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
+        if (TryIpc(() => _setPreset!.InvokeAction(name), $"SetPreset({name})"))
+            return true;
         return Send($"/ahpreset {name}");
     }
 
-    // Does AutoHook actually have a preset by this name?
-    //
-    // Worth the trouble because a mismatch is otherwise SILENT and expensive:
-    // /ahpreset prints "not found" in the user's chat and leaves whatever preset
-    // was already selected, so the run would fish happily for a full instance on
-    // the wrong rotation — a line stays in the water, so no watchdog here would
-    // ever notice. Checking up front turns that into one clear message.
-    //
-    // Read-only, and tolerant: any failure returns null, meaning "couldn't tell",
-    // and the caller proceeds rather than blocking on our inability to parse
-    // someone else's config.
+    // Load a temporary preset from an AutoHook export string (AH6_...) and
+    // select it without saving it into the user's preset list.
+    public bool CreateAndSelectAnonymousPreset(string encodedPreset)
+    {
+        if (string.IsNullOrWhiteSpace(encodedPreset)) return false;
+        return TryIpc(
+            () => _createAndSelectAnonymousPreset!.InvokeAction(encodedPreset),
+            "CreateAndSelectAnonymousPreset");
+    }
+
+    // Remove all temporary presets we fed to AutoHook.
+    public bool DeleteAllAnonymousPresets()
+        => TryIpc(() => _deleteAllAnonymousPresets!.InvokeAction(), "DeleteAllAnonymousPresets");
+
+    // Does AutoHook actually have a saved preset by this name? Used only when
+    // the user opts out of the built-in temporary presets.
     public static bool? PresetExists(string name)
     {
         try
         {
-            // pluginConfigs/DiademGatherer → pluginConfigs → AutoHook.json.
-            // Derived rather than hard-coded so it follows a moved XIVLauncher.
             var ours = Plugin.PluginInterface.GetPluginConfigDirectory();
             var dir  = Path.GetDirectoryName(ours);
             if (dir == null) return null;
@@ -64,8 +112,6 @@ public sealed class AutoHookIPC
             if (!File.Exists(path)) return null;
 
             var json = File.ReadAllText(path);
-            // Matched textually rather than deserialized: the file runs to
-            // several megabytes and we only need one field out of it.
             foreach (System.Text.RegularExpressions.Match m in
                      System.Text.RegularExpressions.Regex.Matches(json, "\"PresetName\"\\s*:\\s*\"(.*?)\""))
             {
@@ -78,6 +124,21 @@ public sealed class AutoHookIPC
         {
             Plugin.Log.Debug($"[DiademGatherer] Couldn't check AutoHook's presets: {ex.Message}");
             return null;
+        }
+    }
+
+    private static bool TryIpc(Action call, string label)
+    {
+        try
+        {
+            call();
+            Plugin.Log.Debug($"[DiademGatherer] → AutoHook IPC: {label}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Debug($"[DiademGatherer] AutoHook IPC {label} failed: {ex.Message}");
+            return false;
         }
     }
 
