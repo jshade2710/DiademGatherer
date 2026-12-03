@@ -98,9 +98,10 @@ public sealed partial class RouteManager : IDisposable
     private static readonly TimeSpan AugerShotSpacing  = TimeSpan.FromSeconds(2.5);
 
     // Collision/stuck detection while following a path.
-    private Vector3  _lastPos      = Vector3.Zero;
-    private DateTime _lastMoveAt   = DateTime.MinValue;
-    private int      _stuckActions = 0;
+    private Vector3  _lastPos       = Vector3.Zero;
+    private DateTime _lastMoveAt    = DateTime.MinValue;
+    private DateTime _handoffScanAt = DateTime.MinValue;
+    private int      _stuckActions  = 0;
     private static readonly TimeSpan StuckThreshold = TimeSpan.FromSeconds(3);
 
     // Off-route detours (e.g. R6 → Icetrap).
@@ -870,11 +871,15 @@ public sealed partial class RouteManager : IDisposable
         // replaces the running path mid-flight, so we curve straight into the node
         // instead of flying to the waypoint, stopping dead, and setting off again —
         // that stop-and-restart at every node is what makes the route look jagged.
-        if (dist <= HandoffRadius && FindGatheringNode(target, _config.NodeSearchRadius) != null)
+        if (dist <= HandoffRadius && DateTime.UtcNow >= _handoffScanAt)
         {
-            Plugin.Log.Debug($"[DiademGatherer] Node visible near {label} (dist={dist:F1}) — approaching.");
-            OnArrival();
-            return;
+            _handoffScanAt = DateTime.UtcNow + TimeSpan.FromMilliseconds(150);
+            if (FindGatheringNode(target, _config.NodeSearchRadius) != null)
+            {
+                Plugin.Log.Debug($"[DiademGatherer] Node visible near {label} (dist={dist:F1}) — approaching.");
+                OnArrival();
+                return;
+            }
         }
 
         if (dist <= ArrivalRadius || (stopped && dist < 20f))
@@ -1234,37 +1239,49 @@ public sealed partial class RouteManager : IDisposable
     }
 
     // Highest-priority live monster within auger range; distance breaks ties
-    // within the same priority tier.
+    // within the same priority tier (single pass over ObjectTable).
     private Dalamud.Game.ClientState.Objects.Types.IGameObject? FindAugerTarget()
     {
         var player = Plugin.ObjectTable.LocalPlayer;
         if (player == null) return null;
 
-        foreach (var name in DiademData.AugerPriority)
+        var range        = AugerRange;
+        var priorityList = DiademData.AugerPriority;
+
+        Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;
+        var bestPrio = int.MaxValue;
+        var bestDist = range;
+
+        foreach (var obj in Plugin.ObjectTable)
         {
-            Dalamud.Game.ClientState.Objects.Types.IGameObject? best = null;
-            float bestDist = AugerRange;
+            if (obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.BattleNpc) continue;
+            if (obj is not Dalamud.Game.ClientState.Objects.Types.IBattleChara chara) continue;
+            if (chara.CurrentHp == 0 || !chara.IsTargetable) continue;
+            if (!AugerInReach(player, chara, range)) continue;
 
-            foreach (var obj in Plugin.ObjectTable)
+            var nameText = chara.Name.TextValue;
+            var prio = -1;
+            var limit = Math.Min(priorityList.Length, bestPrio + 1);
+            for (var i = 0; i < limit; i++)
             {
-                if (obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.BattleNpc) continue;
-                if (obj is not Dalamud.Game.ClientState.Objects.Types.IBattleChara chara) continue;
-                if (chara.CurrentHp == 0 || !chara.IsTargetable) continue;
-                if (!chara.Name.TextValue.Contains(name, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!AugerInReach(player, chara, AugerRange)) continue;
-
-                var dist = AugerDistance(player, chara);
-                if (dist < bestDist)
+                if (nameText.Contains(priorityList[i], StringComparison.OrdinalIgnoreCase))
                 {
-                    best     = chara;
-                    bestDist = dist;
+                    prio = i;
+                    break;
                 }
             }
+            if (prio < 0) continue;
 
-            if (best != null) return best;
+            var dist = AugerDistance(player, chara);
+            if (prio < bestPrio || (prio == bestPrio && dist < bestDist))
+            {
+                best     = chara;
+                bestPrio = prio;
+                bestDist = dist;
+            }
         }
 
-        return null;
+        return best;
     }
 
     // Only updates playback indices and re-enters FlyingToNode. The actual

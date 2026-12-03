@@ -395,8 +395,10 @@ public sealed partial class RouteManager
     // sequence to be a position within, so it passes the hole's name instead.
     private Vector3? TierGroundAnchor(Vector3 from, Vector3 to, string? label = null)
     {
-        var floorY = _nav.PointOnFloor(from, 5f)?.Y ?? from.Y;
-        if (MathF.Abs(floorY - to.Y) <= TierGap) return null;
+        var inFlight = Plugin.Condition[ConditionFlag.InFlight];
+        var floor    = inFlight ? _nav.PointOnFloor(from, 5f) : (Vector3?)null;
+        var floorY   = floor?.Y ?? from.Y;
+        if (MathF.Abs(floorY - to.Y) <= TierGap) return floor;
 
         var dir = new Vector3(from.X - to.X, 0f, from.Z - to.Z);
         var len = dir.Length();
@@ -743,12 +745,25 @@ public sealed partial class RouteManager
         if (burst && !_precastDone)
         {
             if (DateTime.UtcNow < _gatherStep) return;
-            CastNodeBuffs();
-            var allCast = _skills.BurstList.All(_castThisNode.Contains);
+            if (CastNodeBuffs())
+            {
+                if (_skills.BurstList.All(_castThisNode.Contains)) _precastDone = true;
+                _gatherStep = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
+                return;
+            }
+
             var stalled = DateTime.UtcNow - _lastBuffCastAt > BuffStallWindow;
-            if (allCast || stalled) _precastDone = true;
-            _gatherStep = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
-            return;
+            var noneCastable = DateTime.UtcNow >= _nextCastAt
+                            && !_skills.BurstList.Any(s => !_castThisNode.Contains(s) && _skills.CanCast(s));
+            if (noneCastable || stalled)
+            {
+                _precastDone = true;
+            }
+            else
+            {
+                _gatherStep = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
+                return;
+            }
         }
 
         // Normal nodes: cast Bountiful before each gather (re-applied per attempt

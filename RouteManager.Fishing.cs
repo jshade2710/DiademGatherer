@@ -77,6 +77,7 @@ public sealed partial class RouteManager
 
     private int      _fishGroundLeg;      // waypoints of the issued path that are on foot
     private DateTime _fishNavRetryAt  = DateTime.MinValue;
+    private DateTime _fishWpCheckAt   = DateTime.MinValue;
     private float    _fishBestH       = float.MaxValue;
     private DateTime _fishStallSince  = DateTime.MinValue;
     private int      _fishApproachTries;
@@ -240,6 +241,14 @@ public sealed partial class RouteManager
             Plugin.Log.Information($"[DiademGatherer] Using the recorded spot for {hole.SpotName}: " +
                                    $"<{recorded.X:F1}, {recorded.Y:F1}, {recorded.Z:F1}>.");
             return recorded;
+        }
+
+        if (_config.LearnedFishingMainSpots.TryGetValue(hole.Label, out var learned))
+        {
+            var pos = learned.ToVector3();
+            Plugin.Log.Information($"[DiademGatherer] Using the learned main spot for {hole.SpotName}: " +
+                                   $"<{pos.X:F1}, {pos.Y:F1}, {pos.Z:F1}>.");
+            return pos;
         }
 
         float x = 0, z = 0;
@@ -627,11 +636,16 @@ public sealed partial class RouteManager
             }
 
             if (_fishGroundLeg > 0 && inFlight
-                && _nav.Waypoints().Count <= _fishGroundLeg
-                && DateTime.UtcNow >= _fishLandPressAt)
+                && hSep <= FishLandingDistance + 20f
+                && DateTime.UtcNow >= _fishLandPressAt
+                && DateTime.UtcNow >= _fishWpCheckAt)
             {
-                SkillCaster.ForceDismount();
-                _fishLandPressAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+                _fishWpCheckAt = DateTime.UtcNow + TimeSpan.FromMilliseconds(150);
+                if (_nav.Waypoints().Count <= _fishGroundLeg)
+                {
+                    SkillCaster.ForceDismount();
+                    _fishLandPressAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+                }
             }
             return;
         }

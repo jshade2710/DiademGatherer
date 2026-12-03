@@ -116,6 +116,7 @@ public sealed class CraftingManager : IDisposable
         }
 
         _running           = true;
+        _kupoOnly          = false;
         TurnInsSinceKupo   = 0;
         _resumeTurnInAfterKupo = false;
         _artisanKicks      = 0;
@@ -131,7 +132,8 @@ public sealed class CraftingManager : IDisposable
     public void Stop()
     {
         if (!_running) return;
-        _running = false;
+        _running  = false;
+        _kupoOnly = false;
         _artisan.StopCrafting();
         _nav.Stop();
         SetState(CraftState.Idle);
@@ -360,8 +362,9 @@ public sealed class CraftingManager : IDisposable
 
         if (Vector3.Distance(player.Position, npc.Position) > 6f)
         {
-            _nav.MoveCloseTo(npc.Position, fly: false, range: 4f);
-            _actionAt = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            if (!_nav.IsBusy())
+                _nav.MoveCloseTo(npc.Position, fly: false, range: 4f);
+            _actionAt = DateTime.UtcNow + TimeSpan.FromSeconds(1);
             return;
         }
 

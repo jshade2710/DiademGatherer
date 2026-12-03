@@ -101,11 +101,12 @@ public sealed class CombinedPathBuilder
             if (flyPath.Count > 1 && Vector3.DistanceSquared(flyPath[^1], flyPath[^2]) < 0.01f)
                 flyPath.RemoveAt(flyPath.Count - 1);
 
-            var groundLeg = _groundPath.Skip(_splitIndex + 1).ToList();
-            flyPath.AddRange(groundLeg);
+            var groundLegCount = _groundPath.Count - (_splitIndex + 1);
+            for (var i = _splitIndex + 1; i < _groundPath.Count; i++)
+                flyPath.Add(_groundPath[i]);
 
             Path           = flyPath;
-            GroundLegCount = groundLeg.Count;
+            GroundLegCount = groundLegCount;
             _stage         = Stage.Done;
         }
     }

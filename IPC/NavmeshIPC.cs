@@ -105,12 +105,23 @@ public sealed class NavmeshIPC : IDisposable
     }
 
     // Live probe: true only if vnavmesh is actually loaded and answering.
+    // Cached briefly so UI Draw() doesn't fire (or throw on) IPC every frame.
+    private bool     _availableCache;
+    private DateTime _availableCheckedAt = DateTime.MinValue;
+    private static readonly TimeSpan AvailabilityCacheTtl = TimeSpan.FromSeconds(1);
+
     public bool IsAvailable
     {
         get
         {
-            try { _isReady!.InvokeFunc(); return true; }
-            catch { return false; }
+            var now = DateTime.UtcNow;
+            if (now - _availableCheckedAt < AvailabilityCacheTtl)
+                return _availableCache;
+
+            _availableCheckedAt = now;
+            try { _isReady!.InvokeFunc(); _availableCache = true; }
+            catch { _availableCache = false; }
+            return _availableCache;
         }
     }
 

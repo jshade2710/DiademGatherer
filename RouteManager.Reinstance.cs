@@ -44,6 +44,7 @@ public sealed partial class RouteManager
         _selectLockoutUntil  = DateTime.MinValue;
         _certInterrupted     = false;
         _leaveQuitTries      = 0;
+        _isInitialDiademEntry = false;
         SetState(BotState.ReinstanceLeaving);
     }
 
@@ -52,10 +53,11 @@ public sealed partial class RouteManager
     private void BeginDiademEntry()
     {
         Plugin.ChatGui.Print("[DiademGatherer] Entering the Diadem via Aurvael…");
-        _reinstanceStartedAt = DateTime.UtcNow;
-        _uiActionAt          = DateTime.UtcNow + TimeSpan.FromSeconds(1);
-        _selectClicks        = 0;
-        _selectLockoutUntil  = DateTime.MinValue;
+        _reinstanceStartedAt  = DateTime.UtcNow;
+        _uiActionAt           = DateTime.UtcNow + TimeSpan.FromSeconds(1);
+        _selectClicks         = 0;
+        _selectLockoutUntil   = DateTime.MinValue;
+        _isInitialDiademEntry = true;
         SetState(BotState.ReinstanceDialogue);
     }
 
@@ -142,7 +144,8 @@ public sealed partial class RouteManager
 
     private int  _leaveAttempts;
     private int  _leaveQuitTries;
-    private bool _certInterrupted;   // broke off certifying to spend scrips → resume after
+    private bool _certInterrupted;      // broke off certifying to spend scrips → resume after
+    private bool _isInitialDiademEntry; // true when entering from Firmament via Start(), not a reinstance
 
     // Accumulated Firmament score per appraisal tab (0 = miner, 1 = botanist),
     // learned while certifying. -1/absent = not read yet.
@@ -317,6 +320,12 @@ public sealed partial class RouteManager
             return;
         }
 
+        // Repair in progress — let it finish before touching anything else.
+        if (Plugin.Condition[ConditionFlag.Occupied39]) return;
+
+        if (DateTime.UtcNow < _uiActionAt) return;
+        _uiActionAt = DateTime.UtcNow + UiClickSpacing;
+
         // Repairs are refused while mounted — GBR bails outright on this, and in
         // the Firmament we usually are mounted.
         if (Plugin.Condition[ConditionFlag.Mounted])
@@ -324,12 +333,6 @@ public sealed partial class RouteManager
             SkillCaster.ForceDismount();
             return;
         }
-
-        // Repair in progress — let it finish before touching anything else.
-        if (Plugin.Condition[ConditionFlag.Occupied39]) return;
-
-        if (DateTime.UtcNow < _uiActionAt) return;
-        _uiActionAt = DateTime.UtcNow + UiClickSpacing;
 
         // Confirm the "repair with dark matter?" prompt whenever it appears.
         if (GameUiHelper.TryGetSelectYesnoText(out _)) { GameUiHelper.ClickYes(); return; }
@@ -431,7 +434,7 @@ public sealed partial class RouteManager
                     if (tabScore >= 0)
                     {
                         _gatherScoreByTab[_certTab] = tabScore;
-                        if (tabScore >= _config.MaxAccumulatedScore)
+                        if (_config.EnableScoreCap && tabScore >= _config.MaxAccumulatedScore)
                         {
                             Plugin.ChatGui.Print(
                                 $"[DiademGatherer] {CertTabName(_certTab)} is at {tabScore:N0} / " +
@@ -501,8 +504,9 @@ public sealed partial class RouteManager
         var player = Plugin.ObjectTable.LocalPlayer!;
         if (Vector3.Distance(player.Position, flotpassant.Position) > AurvaelInteractRange)
         {
-            _nav.MoveCloseTo(flotpassant.Position, fly: false, range: 4f);
-            _uiActionAt = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            if (!_nav.IsBusy())
+                _nav.MoveCloseTo(flotpassant.Position, fly: false, range: 4f);
+            _uiActionAt = DateTime.UtcNow + TimeSpan.FromSeconds(1);
             return;
         }
 
@@ -622,8 +626,9 @@ public sealed partial class RouteManager
         var player = Plugin.ObjectTable.LocalPlayer!;
         if (Vector3.Distance(player.Position, aurvael.Position) > AurvaelInteractRange)
         {
-            _nav.MoveCloseTo(aurvael.Position, fly: false, range: 4f);
-            _uiActionAt = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            if (!_nav.IsBusy())
+                _nav.MoveCloseTo(aurvael.Position, fly: false, range: 4f);
+            _uiActionAt = DateTime.UtcNow + TimeSpan.FromSeconds(1);
             return;
         }
 
@@ -640,8 +645,16 @@ public sealed partial class RouteManager
         // Barren-instance guard: if the instance we just left produced nothing,
         // and the one before it didn't either, a fresh instance won't help —
         // the item list is wrong. Stop instead of reinstancing forever.
-        if (_gathersThisInstance == 0) _barrenInstances++;
-        else                           _barrenInstances = 0;
+        // Skip on the initial entry from the Firmament (no instance has run yet).
+        if (_isInitialDiademEntry)
+        {
+            _isInitialDiademEntry = false;
+        }
+        else
+        {
+            if (_gathersThisInstance == 0) _barrenInstances++;
+            else                           _barrenInstances = 0;
+        }
         _gathersThisInstance = 0;
 
         if (_barrenInstances >= 2)

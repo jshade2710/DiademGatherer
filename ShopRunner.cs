@@ -28,6 +28,7 @@ public sealed class ShopRunner
     // Current buy attempt.
     private string _buyGoal = "";
     private int    _buyQty;
+    private int    _buyQtyCap;                       // >0 = per-item ceiling after a rejected/oversized buy
     private Configuration.PurchaseGoal? _buyGoalRef; // decremented once the buy confirms
 
     // Gear/Furnishings is tabbed; next category tab to try when the wanted item
@@ -56,6 +57,7 @@ public sealed class ShopRunner
         _current         = -1;
         _buyGoal         = "";
         _buyQty          = 0;
+        _buyQtyCap       = 0;
         _buyGoalRef      = null;
         _skip.Clear();
         _unavailable.Clear();
@@ -104,8 +106,9 @@ public sealed class ShopRunner
 
         if (Vector3.Distance(player.Position, enie.Position) > InteractRange)
         {
-            _nav.MoveCloseTo(enie.Position, fly: false, range: 4f);
-            _step = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            if (!_nav.IsBusy())
+                _nav.MoveCloseTo(enie.Position, fly: false, range: 4f);
+            _step = DateTime.UtcNow + TimeSpan.FromSeconds(1);
             return false;
         }
 
@@ -125,12 +128,13 @@ public sealed class ShopRunner
             if (DateTime.UtcNow - _buyAt < RejectTimeout) return false;
             _awaitingConfirm = false;
 
-            if (_buyQty > 1) { _buyQty = 1; return false; } // no confirm for a stack → buy singly
+            if (_buyQty > 1) { _buyQtyCap = 1; return false; } // no confirm for a stack → buy singly
 
             if (ItemHelper.ScripCount() < MinScripPrice) { CloseShop(); return true; }
             Plugin.Log.Information($"[DiademGatherer] \"{_buyGoal}\" wouldn't buy — skipping.");
             _skip.Add(_buyGoal);
-            _buyQty = 0;
+            _buyQty    = 0;
+            _buyQtyCap = 0;
             return false;
         }
 
@@ -205,6 +209,11 @@ public sealed class ShopRunner
         else
             qty = Math.Clamp(need, 1, 99);                // unknown price → confirm-dialog path sorts it out
 
+        if (!string.Equals(goal.ItemName, _buyGoal, StringComparison.OrdinalIgnoreCase))
+            _buyQtyCap = 0;
+        if (_buyQtyCap > 0)
+            qty = Math.Clamp(Math.Min(qty, _buyQtyCap), 1, 99);
+
         _buyGoal    = goal.ItemName;
         _buyGoalRef = goal;
         _buyQty     = qty;
@@ -256,13 +265,14 @@ public sealed class ShopRunner
             GameUiHelper.ClickNo();
             if (affordable >= 1)
             {
-                _buyQty = affordable; // TickShopOpen re-fires at this ceiling
+                _buyQtyCap = affordable; // TickShopOpen re-fires at this ceiling
             }
             else
             {
                 Plugin.Log.Information($"[DiademGatherer] Can't afford one \"{_buyGoal}\" ({unit}, have {scrips}) — skipping.");
                 _skip.Add(_buyGoal);
-                _buyQty = 0;
+                _buyQty    = 0;
+                _buyQtyCap = 0;
             }
             _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.5);
             return;
@@ -293,6 +303,7 @@ public sealed class ShopRunner
                     $"[DiademGatherer] Bought {_buyQty}x {_buyGoal} — {_buyGoalRef.Target} left to buy.");
             }
             _buyGoalRef = null;
+            _buyQtyCap  = 0;
         }
     }
 

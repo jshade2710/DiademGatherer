@@ -21,12 +21,23 @@ public sealed class ArtisanIPC : IDisposable
     }
 
     // Live probe — subscribers always construct; only invoking proves Artisan is there.
+    // Cached briefly so UI Draw() doesn't fire (or throw on) IPC every frame.
+    private bool     _availableCache;
+    private DateTime _availableCheckedAt = DateTime.MinValue;
+    private static readonly TimeSpan AvailabilityCacheTtl = TimeSpan.FromSeconds(1);
+
     public bool IsAvailable
     {
         get
         {
-            try { _isBusy!.InvokeFunc(); return true; }
-            catch { return false; }
+            var now = DateTime.UtcNow;
+            if (now - _availableCheckedAt < AvailabilityCacheTtl)
+                return _availableCache;
+
+            _availableCheckedAt = now;
+            try { _isBusy!.InvokeFunc(); _availableCache = true; }
+            catch { _availableCache = false; }
+            return _availableCache;
         }
     }
 
