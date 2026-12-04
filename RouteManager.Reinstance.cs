@@ -128,14 +128,10 @@ public sealed partial class RouteManager
             $"Leave-duty attempt {_leaveAttempts}: " +
             $"ContentsFinderMenu visible={GameUiHelper.IsVisible("ContentsFinderMenu")}");
 
-        // After ~8s of failing, dump the visible windows so the real addon name
-        // is identifiable instead of guessed.
         if (_leaveAttempts == 10)
         {
             Plugin.ChatGui.PrintError(
-                "[DiademGatherer] Can't click Leave Duty — dumping visible addons to probe.log. " +
-                "Please share it; leaving the duty manually will let the bot continue.");
-            GameUiHelper.ListVisibleAddons();
+                "[DiademGatherer] Can't click Leave Duty — leaving the duty manually will let the bot continue.");
         }
 
         GameUiHelper.ShowDutyMenu(); // opens ContentsFinderMenu; clicked next tick
@@ -495,8 +491,7 @@ public sealed partial class RouteManager
                 && !GameUiHelper.SelectStringEntry("resource"))
             {
                 Plugin.ChatGui.PrintError(
-                    "[DiademGatherer] Couldn't find the inspection entry in Flotpassant's menu " +
-                    "(entries dumped to probe.log) — skipping certification.");
+                    "[DiademGatherer] Couldn't find the inspection entry in Flotpassant's menu — skipping certification.");
                 ProceedToShoppingOrEntry();
             }
             PaceUi();

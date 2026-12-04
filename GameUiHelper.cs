@@ -2,7 +2,6 @@ using Dalamud.Memory;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
-using RaptureAtkUnitManager = FFXIVClientStructs.FFXIV.Client.UI.RaptureAtkUnitManager;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace DiademGatherer;
@@ -94,18 +93,6 @@ public static unsafe class GameUiHelper
 
     private static bool SelectStringNoMatch(PopupMenu* menu, string contains)
     {
-
-        // No match — dump the entries so the mismatch is diagnosable.
-        ProbeLog($"SelectString had no entry containing \"{contains}\"; entries were:");
-        if (menu->EntryNames != null)
-        {
-            for (var i = 0; i < menu->EntryCount; i++)
-            {
-                if (menu->EntryNames[i].Value == null) continue;
-                try { ProbeLog($"  [{i}] {MemoryHelper.ReadStringNullTerminated((nint)menu->EntryNames[i].Value)}"); }
-                catch { /* ignore */ }
-            }
-        }
         Plugin.Log.Warning($"SelectString open but no entry contains \"{contains}\".");
         return false;
     }
@@ -202,39 +189,6 @@ public static unsafe class GameUiHelper
     private const int GaugeSanityMax = 100_000;
     private static DateTime _gaugeWarnAt = DateTime.MinValue;
 
-    // Probe output goes to BOTH the Dalamud log and a dedicated file, because
-    // dalamud.log stops persisting once it hits its 100 MB cap mid-session.
-    private static string ProbeFilePath
-        => Path.Combine(Plugin.PluginInterface.GetPluginConfigDirectory(), "probe.log");
-
-    private static void ProbeLog(string line)
-    {
-        Plugin.Log.Information($"[Probe] {line}");
-        try { File.AppendAllText(ProbeFilePath, $"{DateTime.Now:HH:mm:ss.fff} {line}{Environment.NewLine}"); }
-        catch { /* never let diagnostics break the game */ }
-    }
-
-    // Diagnostic: list every currently visible addon's internal name — used to
-    // discover window names (e.g. Flotpassant's "Resource Control" window).
-    public static void ListVisibleAddons()
-    {
-        var mgr = RaptureAtkUnitManager.Instance();
-        if (mgr == null) return;
-
-        ProbeLog("Visible addons:");
-        ref var list = ref mgr->AllLoadedUnitsList;
-        for (var i = 0; i < list.Count; i++)
-        {
-            var unit = list.Entries[i].Value;
-            if (unit == null || !unit->IsVisible) continue;
-            ProbeLog($"  {unit->NameString}");
-        }
-        Plugin.ChatGui.Print($"[DiademGatherer] Visible addons dumped to {ProbeFilePath}");
-    }
-
-    // Diagnostic: dump an addon's AtkValues to the plugin log. Used to reverse
-    // the HWDSupply (Flotpassant appraisal) and scrip-shop windows so their
-    // callbacks can be automated. Run /diadem probe <AddonName> with the
     // ── HWDGathereInspect (Flotpassant) ────────────────────────────────────────
     // Buttons (from live enumeration): 8 = Auto-submit, 10 = Request Inspection,
     // 3/4/5 = job-tab radio buttons. Active tab readable at AtkValues[1].
@@ -736,75 +690,4 @@ public static unsafe class GameUiHelper
         me->SetRotation(headingRadians);
         return true;
     }
-
-    // ── Addon probe (Troubleshooting button) ───────────────────────────────────
-    // An addon's numbers live in AtkValues at fixed indices, and those indices are
-    // pure layout — there is no way to derive them, only to read them off a live
-    // window and confirm against what's on screen. This dumps both halves of that
-    // comparison: every AtkValue with its index, and every string the window is
-    // actually drawing, so a value can be matched to the number the user sees.
-    public static string DumpAddon(string name, int maxValues = 96)
-    {
-        var sb = new System.Text.StringBuilder();
-        var addon = GetAddon(name);
-        if (addon == null || !addon->IsVisible)
-        {
-            sb.AppendLine($"{name}: not open.");
-            return sb.ToString();
-        }
-
-        sb.AppendLine($"── {name} ── {addon->AtkValuesCount} AtkValues");
-        var count = Math.Min((int)addon->AtkValuesCount, maxValues);
-        for (var i = 0; i < count; i++)
-        {
-            var v = addon->AtkValues[i];
-            string text;
-            try
-            {
-                text = v.Type switch
-                {
-                    AtkValueType.String or AtkValueType.ManagedString or AtkValueType.ConstString
-                        => v.String.Value == null ? "\"\"" : $"\"{MemoryHelper.ReadStringNullTerminated((nint)v.String.Value)}\"",
-                    AtkValueType.Int     => v.Int.ToString("N0"),
-                    AtkValueType.UInt    => v.UInt.ToString("N0"),
-                    AtkValueType.Bool    => v.Byte != 0 ? "true" : "false",
-                    AtkValueType.Float   => v.Float.ToString("0.##"),
-                    AtkValueType.Undefined => "-",
-                    _ => v.Int.ToString("N0"),
-                };
-            }
-            catch { text = "<unreadable>"; }
-            if (text == "-") continue;   // undefined slots are just noise
-            sb.AppendLine($"  [{i,3}] {v.Type,-13} {text}");
-        }
-
-        sb.AppendLine($"── {name} ── visible text nodes");
-        DumpTextNodes(&addon->UldManager, sb, 0);
-        return sb.ToString();
-    }
-
-    private static void DumpTextNodes(AtkUldManager* uld, System.Text.StringBuilder sb, int depth)
-    {
-        if (uld == null || depth > 4) return;
-        for (var i = 0; i < uld->NodeListCount; i++)
-        {
-            var node = uld->NodeList[i];
-            if (node == null || !node->IsVisible()) continue;
-
-            if (node->Type == NodeType.Text)
-            {
-                var t = (AtkTextNode*)node;
-                string s;
-                try { s = t->NodeText.ToString(); } catch { continue; }
-                if (!string.IsNullOrWhiteSpace(s))
-                    sb.AppendLine($"  node {node->NodeId,4} \"{s.Replace("\n", " / ")}\"");
-            }
-            else if ((ushort)node->Type >= 1000)
-            {
-                var comp = ((AtkComponentNode*)node)->Component;
-                if (comp != null) DumpTextNodes(&comp->UldManager, sb, depth + 1);
-            }
-        }
-    }
-
 }

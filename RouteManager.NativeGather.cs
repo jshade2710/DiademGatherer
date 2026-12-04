@@ -511,7 +511,7 @@ public sealed partial class RouteManager
         // Heartbeat so a stall is never silent in the log again.
         if (DateTime.UtcNow >= _approachLogAt)
         {
-            Plugin.Log.Information($"{CurrentLabel} approach: h={hSep:F1} v={vSep:F1} " +
+            Plugin.Log.Debug($"{CurrentLabel} approach: h={hSep:F1} v={vSep:F1} " +
                              $"mounted={Plugin.Condition[ConditionFlag.Mounted]} " +
                              $"inFlight={Plugin.Condition[ConditionFlag.InFlight]} navBusy={_nav.IsBusy()}");
             _approachLogAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);

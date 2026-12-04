@@ -1180,13 +1180,7 @@ public sealed partial class RouteManager : IDisposable
         var target = FindAugerTarget();
         if (target == null)
         {
-            // Also previously silent. Report the nearest listed monster at ANY
-            // range so it's obvious whether the scan radius is the limit or the
-            // route simply has none of them nearby.
-            var nearby = NearbyMonsters(AugerRange * 2.5f);
-            Plugin.Log.Information($"{CurrentLabel}: auger charged but no target "
-                + $"within {AugerRange:0.#}y. Nearby: "
-                + (nearby.Count == 0 ? "nothing alive in scan range" : string.Join("; ", nearby)));
+            Plugin.Log.Debug($"{CurrentLabel}: auger charged but no priority target within {AugerRange:0.#}y.");
             EndAugerPhase();
             return;
         }
@@ -1251,42 +1245,6 @@ public sealed partial class RouteManager : IDisposable
         float range)
         => AugerDistance(player, target) <= range
         && MathF.Abs(player.Position.Y - target.Position.Y) <= AugerMaxVertical;
-
-    // Every nearby battle NPC, nearest first — diagnostics for an idle auger.
-    //
-    // This used to filter by AugerPriority, which meant it could only ever report
-    // the nearest monster we were ALREADY willing to shoot. A mob standing 10y
-    // away under a different name was invisible to it, so "no target within 32y"
-    // read as "nothing is close" when it actually meant "nothing on my list is
-    // close". Report what's there, and let the list be judged against it.
-    private List<string> NearbyMonsters(float within, int limit = 8)
-    {
-        var player = Plugin.ObjectTable.LocalPlayer;
-        if (player == null) return new List<string>();
-
-        var found = new List<(string Text, float Dist)>();
-        foreach (var obj in Plugin.ObjectTable)
-        {
-            // Players are never auger targets, and listing them (us included,
-            // at 0y) just buried the monsters we were looking for.
-            if (obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.BattleNpc) continue;
-            if (obj is not Dalamud.Game.ClientState.Objects.Types.IBattleChara chara) continue;
-            if (chara.CurrentHp == 0) continue;
-
-            var d = AugerDistance(player, chara);
-            if (d > within) continue;
-
-            var listed = DiademData.AugerPriority.Any(
-                p => chara.Name.TextValue.Contains(p, StringComparison.OrdinalIgnoreCase));
-            var dy = MathF.Abs(player.Position.Y - chara.Position.Y);
-            found.Add(($"{chara.Name.TextValue} {d:F0}y (3D {Vector3.Distance(player.Position, chara.Position):F0}y, "
-                     + $"dY {dy:F0}, hitbox {chara.HitboxRadius:0.#})"
-                     + (listed ? "" : " NOT-LISTED")
-                     + (chara.IsTargetable ? "" : " UNTARGETABLE"), d));
-        }
-
-        return found.OrderBy(f => f.Dist).Take(limit).Select(f => f.Text).ToList();
-    }
 
     // Highest-priority live monster within auger range; distance breaks ties
     // within the same priority tier (single pass over ObjectTable).

@@ -1541,26 +1541,6 @@ public sealed class MainWindow : Window
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Saves this plugin's recent log lines and settings next to the plugin config and copies the path.");
 
-            ImGui.SameLine();
-            if (AccentButton("Dump Score Windows##dumpscore", ActionBtn, new Vector2(165, 0)))
-            {
-                try
-                {
-                    var text = GameUiHelper.DumpAddon("HWDSupply")
-                             + "\n" + GameUiHelper.DumpAddon("HWDGathereInspect");
-                    var path = Path.Combine(Plugin.PluginInterface.GetPluginConfigDirectory(), "score-dump.txt");
-                    File.AppendAllText(path, $"--- {DateTime.Now:HH:mm:ss} ---\n{text}\n");
-                    ImGui.SetClipboardText(path);
-                    Plugin.ChatGui.Print($"[DiademGatherer] Dumped to {path} (path copied).");
-                }
-                catch (Exception ex)
-                {
-                    Plugin.ChatGui.PrintError($"[DiademGatherer] Dump failed: {ex.Message}");
-                }
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("With Potkin's turn-in or Flotpassant's appraisal window open, appends AtkValues and text to score-dump.txt.");
-
             if (_lastReportPath != null)
             {
                 ImGui.SameLine();

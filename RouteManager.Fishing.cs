@@ -417,10 +417,10 @@ public sealed partial class RouteManager
 
         if (DateTime.UtcNow >= _fishLogAt)
         {
-            Plugin.Log.Information($"{_fishHole.SpotName} approach: " +
-                                   $"h={hSep:F1} v={vSep:F1} mounted={mounted} inFlight={inFlight} " +
-                                   $"fishing={Plugin.Condition[ConditionFlag.Fishing]} " +
-                                   $"castable={CanCastLine()}");
+            Plugin.Log.Debug($"{_fishHole.SpotName} approach: " +
+                             $"h={hSep:F1} v={vSep:F1} mounted={mounted} inFlight={inFlight} " +
+                             $"fishing={Plugin.Condition[ConditionFlag.Fishing]} " +
+                             $"castable={CanCastLine()}");
             _fishLogAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);
         }
 
