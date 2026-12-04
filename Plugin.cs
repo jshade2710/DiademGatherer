@@ -58,24 +58,28 @@ public sealed class Plugin : IDalamudPlugin
 
         RouteManager    = new RouteManager(_navmesh, _autoHook, Configuration, new SkillCaster());
         CraftingManager = new CraftingManager(_artisan, _navmesh, Configuration);
+        RouteManager.OtherBotRunning    = () => CraftingManager.IsRunning;
+        CraftingManager.OtherBotRunning = () => RouteManager.IsRunning;
 
         _mainWindow = new MainWindow(this);
         _windowSystem.AddWindow(_mainWindow);
 
-        PluginInterface.UiBuilder.Draw        += _windowSystem.Draw;
-        PluginInterface.UiBuilder.OpenConfigUi += () => _mainWindow.IsOpen = true;
+        PluginInterface.UiBuilder.Draw         += _windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi += OpenMainWindow;
+        PluginInterface.UiBuilder.OpenMainUi   += OpenMainWindow;
         Framework.Update                       += RouteManager.OnFrameworkUpdate;
         Framework.Update                       += CraftingManager.OnFrameworkUpdate;
 
         CommandManager.AddHandler("/diadem", new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open the Diadem Gatherer window."
+            HelpMessage = "Toggle the Diadem Gatherer window."
         });
     }
 
-    // Everything is driven from the window's own controls; the command just
-    // opens it.
-    private void OnCommand(string _, string __) => _mainWindow.IsOpen = true;
+    private void OpenMainWindow() => _mainWindow.IsOpen = true;
+
+    // Everything is driven from the window's own controls; the command toggles it.
+    private void OnCommand(string _, string __) => _mainWindow.Toggle();
 
     public void Dispose()
     {
@@ -84,8 +88,11 @@ public sealed class Plugin : IDalamudPlugin
         Framework.Update -= RouteManager.OnFrameworkUpdate;
         Framework.Update -= CraftingManager.OnFrameworkUpdate;
         CommandManager.RemoveHandler("/diadem");
-        PluginInterface.UiBuilder.Draw -= _windowSystem.Draw;
+        PluginInterface.UiBuilder.Draw         -= _windowSystem.Draw;
+        PluginInterface.UiBuilder.OpenConfigUi -= OpenMainWindow;
+        PluginInterface.UiBuilder.OpenMainUi   -= OpenMainWindow;
         _windowSystem.RemoveAllWindows();
         _navmesh.Dispose();
+        _artisan.Dispose();
     }
 }

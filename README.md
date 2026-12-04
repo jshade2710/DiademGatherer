@@ -18,6 +18,10 @@ the instance — then does it again.
   more reliable over time and don't repeat the same pixel every lap.
 - **Spends GP procs.** A Revisit proc refunds GP and adds integrity; the
   buff plan re-arms so that bonus is gathered under buffs.
+- **Skyfishing via AutoHook.** Flies to grade-4 Diadem holes, faces the water,
+  rotates between stand points when fish grow wary, and drives AutoHook over
+  IPC (ships with built-in verified Sweatfish stands and a temporary Sweatfish
+  preset).
 - **Handles the round trip.** Leave duty → certify at Flotpassant → spend scrips
   at Enie → repair with dark matter → back in via Aurvael.
 - **Stops at the cap.** Per-class Firmament score caps at 500,000; it skips
@@ -30,11 +34,12 @@ Fortune) for the collectables side.
 
 - [vnavmesh](https://github.com/awgil/ffxiv_navmesh) — required, all movement
   goes through it
-- [Artisan](https://github.com/PunishXIV/Artisan) — only if you use the crafting tab
+- [AutoHook](https://github.com/InitialDet/AutoHook) — only if you use Fishing mode
+- [Artisan](https://github.com/PunishXIV/Artisan) — only if you use the Crafting tab
 
 ## Usage
 
-`/diadem` opens the window. Everything is driven from there: Routes, Crafting,
+`/diadem` toggles the window. Everything is driven from there: Routes, Crafting,
 Shop and Settings tabs, with Start / Pause / Skip / Force Reinstance controls.
 
 ## Reporting a problem

@@ -86,7 +86,7 @@ public sealed class NavmeshIPC : IDisposable
         try { return _pathfind?.InvokeFunc(from, to, fly); }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, "[DiademGatherer] vnavmesh.Nav.Pathfind failed");
+            Plugin.Log.Error(ex, "vnavmesh.Nav.Pathfind failed");
             return null;
         }
     }
@@ -95,7 +95,7 @@ public sealed class NavmeshIPC : IDisposable
     public void MoveAlong(List<Vector3> waypoints, bool fly)
     {
         try { _pathMoveTo?.InvokeAction(waypoints, fly); }
-        catch (Exception ex) { Plugin.Log.Error(ex, "[DiademGatherer] vnavmesh.Path.MoveTo failed"); }
+        catch (Exception ex) { Plugin.Log.Error(ex, "vnavmesh.Path.MoveTo failed"); }
     }
 
     public List<Vector3> Waypoints()
@@ -143,7 +143,7 @@ public sealed class NavmeshIPC : IDisposable
         try { return _pathfindAndMoveCloseTo?.InvokeFunc(dest, fly, range) ?? false; }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, "[DiademGatherer] vnavmesh.SimpleMove.PathfindAndMoveCloseTo failed");
+            Plugin.Log.Error(ex, "vnavmesh.SimpleMove.PathfindAndMoveCloseTo failed");
             return false;
         }
     }

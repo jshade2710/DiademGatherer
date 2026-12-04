@@ -121,7 +121,8 @@ public sealed partial class RouteManager
     private static readonly TimeSpan FishShiftAbandon = TimeSpan.FromSeconds(35);
 
     // Under this, prefer walking on foot; escalate to flight only if obstructed.
-    private const float FishWalkUnder = 30f;
+    // 35y covers the 30.7y Blustery Cloudtop Stand 2 → Stand 0 return on foot.
+    private const float FishWalkUnder = 35f;
     private const float FishWalkMaxV  = 10f;
 
     // Minimum time settled before a drift check may bail out again.
@@ -240,14 +241,14 @@ public sealed partial class RouteManager
         if (hole.BuiltInStands is { Count: > 0 } builtIn)
         {
             var pos = builtIn[0].ToVector3();
-            Plugin.Log.Information($"[DiademGatherer] Using the built-in main spot for {hole.SpotName}: " +
+            Plugin.Log.Information($"Using the built-in main spot for {hole.SpotName}: " +
                                    $"<{pos.X:F1}, {pos.Y:F1}, {pos.Z:F1}> ({builtIn.Count} stands).");
             return pos;
         }
 
         if (_config.TryGetFishingSpot(hole.Label, out var recorded))
         {
-            Plugin.Log.Information($"[DiademGatherer] Using the recorded spot for {hole.SpotName}: " +
+            Plugin.Log.Information($"Using the recorded spot for {hole.SpotName}: " +
                                    $"<{recorded.X:F1}, {recorded.Y:F1}, {recorded.Z:F1}>.");
             return recorded;
         }
@@ -255,7 +256,7 @@ public sealed partial class RouteManager
         if (_config.LearnedFishingMainSpots.TryGetValue(hole.Label, out var learned))
         {
             var pos = learned.ToVector3();
-            Plugin.Log.Information($"[DiademGatherer] Using the learned main spot for {hole.SpotName}: " +
+            Plugin.Log.Information($"Using the learned main spot for {hole.SpotName}: " +
                                    $"<{pos.X:F1}, {pos.Y:F1}, {pos.Z:F1}>.");
             return pos;
         }
@@ -275,7 +276,7 @@ public sealed partial class RouteManager
         }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, "[DiademGatherer] Reading the FishingSpot sheet failed");
+            Plugin.Log.Error(ex, "Reading the FishingSpot sheet failed");
         }
 
         if (!found)
@@ -283,7 +284,7 @@ public sealed partial class RouteManager
             Plugin.ChatGui.PrintError(
                 $"[DiademGatherer] Couldn't find \"{hole.SpotName}\" in the game's fishing-spot data " +
                 "(non-English client?). Fly there yourself, stand in the hole, and press " +
-                "\"Record this spot\" in the Fishing panel.");
+                "\"Record main spot\" in the Fishing panel.");
             return null;
         }
 
@@ -300,7 +301,7 @@ public sealed partial class RouteManager
             return null;
         }
 
-        Plugin.Log.Information($"[DiademGatherer] {hole.SpotName} resolved from the FishingSpot sheet " +
+        Plugin.Log.Information($"{hole.SpotName} resolved from the FishingSpot sheet " +
                                $"to <{snapped.Value.X:F1}, {snapped.Value.Y:F1}, {snapped.Value.Z:F1}> " +
                                $"(sheet X {x:F0}, Z {z:F0}).");
         return snapped;
@@ -369,7 +370,7 @@ public sealed partial class RouteManager
         ResetFishApproach();
 
         Plugin.Log.Information(
-            $"[DiademGatherer] {why} — moving to stand point {_fishStandIndex}/{StandCount - 1} " +
+            $"{why} — moving to stand point {_fishStandIndex}/{StandCount - 1} " +
             $"<{_fishStand.Value.X:F1}, {_fishStand.Value.Y:F1}, {_fishStand.Value.Z:F1}>.");
         SetState(BotState.FishingApproach);
     }
@@ -416,7 +417,7 @@ public sealed partial class RouteManager
 
         if (DateTime.UtcNow >= _fishLogAt)
         {
-            Plugin.Log.Information($"[DiademGatherer] {_fishHole.SpotName} approach: " +
+            Plugin.Log.Information($"{_fishHole.SpotName} approach: " +
                                    $"h={hSep:F1} v={vSep:F1} mounted={mounted} inFlight={inFlight} " +
                                    $"fishing={Plugin.Condition[ConditionFlag.Fishing]} " +
                                    $"castable={CanCastLine()}");
@@ -464,7 +465,7 @@ public sealed partial class RouteManager
                 if (DateTime.UtcNow >= _fishQuitPressAt)
                 {
                     var sent = SkillCaster.TryQuitFishing();
-                    Plugin.Log.Debug($"[DiademGatherer] Putting rod away before moving (Quit sent={sent}).");
+                    Plugin.Log.Debug($"Putting rod away before moving (Quit sent={sent}).");
                     _fishQuitPressAt = DateTime.UtcNow + FishQuitPressSpacing;
                 }
                 return;
@@ -507,7 +508,7 @@ public sealed partial class RouteManager
         if (_fishShiftFrom != null && !movedEnough
             && DateTime.UtcNow - _fishApproachSince > FishShiftAbandon)
         {
-            Plugin.Log.Warning($"[DiademGatherer] Couldn't move off the old spot in " +
+            Plugin.Log.Warning($"Couldn't move off the old spot in " +
                                $"{FishShiftAbandon.TotalSeconds:F0}s — abandoning this shuffle and " +
                                "carrying on fishing where we are.");
             _fishShiftFrom  = null;
@@ -523,7 +524,7 @@ public sealed partial class RouteManager
             {
                 _fishApproachTries++;
                 Plugin.Log.Warning(
-                    $"[DiademGatherer] Approach to {_fishHole.SpotName} timed out at h={hSep:F1} " +
+                    $"Approach to {_fishHole.SpotName} timed out at h={hSep:F1} " +
                     $"v={vSep:F1} — starting it over (attempt {_fishApproachTries}/{MaxFishApproachTries}).");
 
                 if (airborne) SkillCaster.ForceDismount();
@@ -535,7 +536,7 @@ public sealed partial class RouteManager
             Plugin.ChatGui.PrintError(
                 $"[DiademGatherer] Couldn't get into {_fishHole.SpotName} after " +
                 $"{MaxFishApproachTries} attempts (h={hSep:F1} v={vSep:F1}). Stopping — if the " +
-                "position looks wrong, stand in the hole and press \"Record this spot\".");
+                "position looks wrong, stand in the hole and press \"Record main spot\".");
             Stop();
             return;
         }
@@ -560,7 +561,7 @@ public sealed partial class RouteManager
                 {
                     var ok = _nav.MoveCloseTo(spot, fly: false, range: 0.4f);
                     Plugin.Log.Information(
-                        $"[DiademGatherer] Walking to <{spot.X:F1}, {spot.Y:F1}, {spot.Z:F1}> " +
+                        $"Walking to <{spot.X:F1}, {spot.Y:F1}, {spot.Z:F1}> " +
                         $"({hSep:F1}y away) — vnavmesh {(ok ? "accepted" : "REFUSED")}.");
                     if (ok)
                     {
@@ -594,7 +595,7 @@ public sealed partial class RouteManager
                     }
                     else
                     {
-                        Plugin.Log.Information("[DiademGatherer] Ground walk stalled — escalating to flight.");
+                        Plugin.Log.Information("Ground walk stalled — escalating to flight.");
                         _nav.Stop();
                         _fishNavIssued = false;
                         _fishWalkFails = 2;
@@ -637,7 +638,7 @@ public sealed partial class RouteManager
             }
             else if (DateTime.UtcNow - _fishStallSince > FishStallWindow)
             {
-                Plugin.Log.Information($"[DiademGatherer] Flight to {_fishHole.SpotName} stalled at " +
+                Plugin.Log.Information($"Flight to {_fishHole.SpotName} stalled at " +
                                        $"h={hSep:F1} for {FishStallWindow.TotalSeconds:F0}s — re-pathing.");
                 _nav.Stop();
                 _pathBuilder.Reset();
@@ -708,7 +709,7 @@ public sealed partial class RouteManager
             _nav.MoveAlong(_pathBuilder.Path, fly: true);
             _fishGroundLeg = _pathBuilder.GroundLegCount;
             Plugin.Log.Information(
-                $"[DiademGatherer] Heading to {_fishHole.SpotName}: combined path, " +
+                $"Heading to {_fishHole.SpotName}: combined path, " +
                 $"{_pathBuilder.Path.Count} waypoints ({_fishGroundLeg} on the ground).");
             _pathBuilder.Reset();
             return true;
@@ -720,7 +721,7 @@ public sealed partial class RouteManager
         if (_nav.MoveCloseTo(to, fly: true, range: 1.5f))
         {
             Plugin.Log.Information(
-                $"[DiademGatherer] No combined path to {_fishHole.SpotName} — flying direct.");
+                $"No combined path to {_fishHole.SpotName} — flying direct.");
             return true;
         }
 
@@ -1061,7 +1062,11 @@ public sealed partial class RouteManager
         Plugin.ChatGui.Print(
             $"[DiademGatherer] In {_fishHole.SpotName} — handing the rod to AutoHook ({presetLabel}).");
 
-        ApplyFishingPreset();
+        if (!ApplyFishingPreset())
+        {
+            Stop();
+            return;
+        }
         _autoHook.Enable();
         _autoHookOn = true;
 
@@ -1139,20 +1144,20 @@ public sealed partial class RouteManager
 
         if (text.Contains("bait", StringComparison.OrdinalIgnoreCase))
         {
-            Plugin.Log.Warning($"[DiademGatherer] Cast refused ('{text}') — out of bait.");
+            Plugin.Log.Warning($"Cast refused ('{text}') — out of bait.");
             _fishToastNoBait = true;
         }
         else if (text.Contains("moving", StringComparison.OrdinalIgnoreCase)
                  || text.Contains("jumping", StringComparison.OrdinalIgnoreCase))
         {
-            Plugin.Log.Debug($"[DiademGatherer] Cast toast '{text}' — still settling, will retry same heading.");
+            Plugin.Log.Debug($"Cast toast '{text}' — still settling, will retry same heading.");
             _fishToastMoving = true;
         }
         else if (text.Contains("cast", StringComparison.OrdinalIgnoreCase)
                  || text.Contains("sense nothing", StringComparison.OrdinalIgnoreCase)
                  || text.Contains("fish", StringComparison.OrdinalIgnoreCase))
         {
-            Plugin.Log.Information($"[DiademGatherer] Cast refused ('{text}') facing " +
+            Plugin.Log.Information($"Cast refused ('{text}') facing " +
                                    $"{SavedVector3.CompassLabel(_fishCurrentHeading)} — adjusting.");
             _fishToastRejected = true;
         }
@@ -1216,7 +1221,7 @@ public sealed partial class RouteManager
         GameUiHelper.SetPlayerRotation(_fishCurrentHeading);
 
         Plugin.Log.Information(
-            $"[DiademGatherer] Stand {_fishStandIndex}: facing {SavedVector3.CompassLabel(_fishCurrentHeading)} " +
+            $"Stand {_fishStandIndex}: facing {SavedVector3.CompassLabel(_fishCurrentHeading)} " +
             $"(cliffFound={_fishWaterGeom.FoundCliff}, awayFromRim={_fishWaterGeom.AwayFromRim}, " +
             $"{_fishHeadings.Count} candidate headings).");
     }
@@ -1324,7 +1329,7 @@ public sealed partial class RouteManager
                 Plugin.ChatGui.PrintError(
                     $"[DiademGatherer] AutoHook wouldn't start fishing after {MaxFishStartTries} tries, " +
                     "including turning toward the water and stepping up to the rim. Stand where you " +
-                    "can cast and press \"Record this spot\", or check the preset. Stopping.");
+                    "can cast and press \"Record main spot\", or check the preset. Stopping.");
                 Stop();
                 return;
             }
@@ -1349,7 +1354,7 @@ public sealed partial class RouteManager
                 _fishCurrentHeading = _fishHeadings[_fishHeadingCursor];
                 GameUiHelper.SetPlayerRotation(_fishCurrentHeading);
                 Plugin.Log.Information(
-                    $"[DiademGatherer] Turning to {SavedVector3.CompassLabel(_fishCurrentHeading)} " +
+                    $"Turning to {SavedVector3.CompassLabel(_fishCurrentHeading)} " +
                     $"(candidate {_fishHeadingCursor + 1}/{_fishHeadings.Count}).");
                 _fishStartAt = now + TimeSpan.FromMilliseconds(550);
                 return;
@@ -1370,7 +1375,7 @@ public sealed partial class RouteManager
         // nudged the character's rotation during the settle beat.
         GameUiHelper.SetPlayerRotation(_fishCurrentHeading);
         Plugin.Log.Information(
-            $"[DiademGatherer] Starting AutoHook (try {_fishStartTries + 1}, " +
+            $"Starting AutoHook (try {_fishStartTries + 1}, " +
             $"facing {SavedVector3.CompassLabel(_fishCurrentHeading)}).");
         _autoHook.Enable();
         _autoHook.StartFishing();
@@ -1410,14 +1415,14 @@ public sealed partial class RouteManager
 
         if (bestTarget == null)
         {
-            Plugin.Log.Debug("[DiademGatherer] Already at the navmesh rim — no further forward step available.");
+            Plugin.Log.Debug("Already at the navmesh rim — no further forward step available.");
             _fishInchSteps = 2;
             return false;
         }
 
         var target = bestTarget.Value;
         Plugin.Log.Information(
-            $"[DiademGatherer] Stepping {Vector3.Distance(here, target):F1}y toward the cliff rim " +
+            $"Stepping {Vector3.Distance(here, target):F1}y toward the cliff rim " +
             $"({SavedVector3.CompassLabel(edgeHeading)}) to <{target.X:F1}, {target.Y:F1}, {target.Z:F1}>.");
 
         if (_nav.MoveCloseTo(target, fly: false, range: 0.25f))
@@ -1446,7 +1451,7 @@ public sealed partial class RouteManager
         }
         catch (Exception ex)
         {
-            Plugin.Log.Debug($"[DiademGatherer] FishingSpot sheet read failed: {ex.Message}");
+            Plugin.Log.Debug($"FishingSpot sheet read failed: {ex.Message}");
         }
         return null;
     }
@@ -1467,7 +1472,7 @@ public sealed partial class RouteManager
                 _fishLineLastOut = DateTime.UtcNow;
                 _fishKicks       = 0;
                 Plugin.Log.Information(
-                    $"[DiademGatherer] +{gained} {_fishHole.TargetFish} " +
+                    $"+{gained} {_fishHole.TargetFish} " +
                     $"({_fishCaught} this instance, ~{_fishCaught * _fishHole.PointsEach:N0} pts).");
             }
         }
@@ -1504,7 +1509,7 @@ public sealed partial class RouteManager
                         if (_fishStandIndex == 0) _fishSpot = lp.Position;
                     }
                     Plugin.Log.Information(
-                        $"[DiademGatherer] Line in the water facing {SavedVector3.CompassLabel(lp.Rotation)}" +
+                        $"Line in the water facing {SavedVector3.CompassLabel(lp.Rotation)}" +
                         (_fishStartTries > 0 ? $" after {_fishStartTries + 1} tries" : "") +
                         (learned ? " (saved verified spot/heading)." : "."));
                 }
@@ -1537,7 +1542,7 @@ public sealed partial class RouteManager
             var cannotFish = !Plugin.Condition[ConditionFlag.Fishing] && !CanCastLine();
             if (Plugin.Condition[ConditionFlag.Mounted] || (cannotFish && drift > FishDriftLimit))
             {
-                Plugin.Log.Warning($"[DiademGatherer] Moved out of {_fishHole.SpotName} " +
+                Plugin.Log.Warning($"Moved out of {_fishHole.SpotName} " +
                                    $"(drift {drift:F1}y, mounted={Plugin.Condition[ConditionFlag.Mounted]}, " +
                                    $"castable={CanCastLine()}) — re-approaching.");
                 StopAutoHook("out of the hole");
@@ -1564,22 +1569,26 @@ public sealed partial class RouteManager
         if (_fishKicks >= 1)
         {
             _fishKicks++;
-            Plugin.Log.Warning("[DiademGatherer] Still no line after idle kick — re-running water-facing start.");
+            Plugin.Log.Warning("Still no line after idle kick — re-running water-facing start.");
             ResetFishStartState(TimeSpan.FromMilliseconds(300));
             return;
         }
 
         _fishKicks++;
         _fishKickAt = DateTime.UtcNow + FishKickSpacing;
-        Plugin.Log.Warning($"[DiademGatherer] No line out for {FishIdleBeforeKick.TotalSeconds:F0}s — " +
+        Plugin.Log.Warning($"No line out for {FishIdleBeforeKick.TotalSeconds:F0}s — " +
                            $"re-facing {SavedVector3.CompassLabel(_fishCurrentHeading)} and re-kicking AutoHook.");
         GameUiHelper.SetPlayerRotation(_fishCurrentHeading);
-        ApplyFishingPreset();
+        if (!ApplyFishingPreset())
+        {
+            Stop();
+            return;
+        }
         _autoHook.Enable();
         _autoHook.StartFishing();
     }
 
-    private void ApplyFishingPreset()
+    private bool ApplyFishingPreset()
     {
         if (_config.UseBuiltInAutoHookPreset && DiademFishingPresets.TryGet(_fishHole.Label, out var encoded))
         {
@@ -1587,14 +1596,16 @@ public sealed partial class RouteManager
                 _autoHook.DeleteAllAnonymousPresets();
 
             _autoHookTempPreset = _autoHook.CreateAndSelectAnonymousPreset(encoded);
-            if (_autoHookTempPreset) return;
+            if (_autoHookTempPreset) return true;
 
-            Plugin.Log.Warning(
-                $"[DiademGatherer] Failed to load temporary AutoHook preset for {_fishHole.Label} — " +
-                $"falling back to saved preset \"{_config.AutoHookPreset}\".");
+            Plugin.ChatGui.PrintError(
+                $"[DiademGatherer] Failed to load the built-in AutoHook preset for {_fishHole.Label} " +
+                "(is AutoHook up to date?). Stopping rather than fishing with an unknown preset.");
+            return false;
         }
 
         _autoHook.SelectPreset(_config.AutoHookPreset);
+        return true;
     }
 
     private void StopAutoHook(string why)
@@ -1603,13 +1614,13 @@ public sealed partial class RouteManager
         if (_autoHookOn)
         {
             _autoHookOn = false;
-            Plugin.Log.Information($"[DiademGatherer] Switching AutoHook off ({why}).");
+            Plugin.Log.Information($"Switching AutoHook off ({why}).");
             _autoHook.Disable();
         }
         if (_autoHookTempPreset)
         {
             _autoHookTempPreset = false;
-            Plugin.Log.Information($"[DiademGatherer] Removing temporary AutoHook preset ({why}).");
+            Plugin.Log.Information($"Removing temporary AutoHook preset ({why}).");
             _autoHook.DeleteAllAnonymousPresets();
         }
     }

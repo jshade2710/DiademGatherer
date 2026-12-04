@@ -125,7 +125,7 @@ public sealed partial class RouteManager
         // WHY, because a silent loop here just re-opens the window forever.
         _leaveAttempts++;
         Plugin.Log.Debug(
-            $"[DiademGatherer] Leave-duty attempt {_leaveAttempts}: " +
+            $"Leave-duty attempt {_leaveAttempts}: " +
             $"ContentsFinderMenu visible={GameUiHelper.IsVisible("ContentsFinderMenu")}");
 
         // After ~8s of failing, dump the visible windows so the real addon name
@@ -215,7 +215,7 @@ public sealed partial class RouteManager
 
             if (_config.EnableCertification)
             {
-                Plugin.Log.Debug("[DiademGatherer] In the Firmament — certifying at Flotpassant first.");
+                Plugin.Log.Debug("In the Firmament — certifying at Flotpassant first.");
                 _reinstanceStartedAt = DateTime.UtcNow;
                 _certTab = 0; _certPhase = 0; _certRadioTry = 0; _certCycles = 0;
                 SetState(BotState.ReinstanceCertifying);
@@ -294,7 +294,7 @@ public sealed partial class RouteManager
             }
         }
 
-        Plugin.Log.Debug("[DiademGatherer] Heading to Aurvael.");
+        Plugin.Log.Debug("Heading to Aurvael.");
         _selectClicks       = 0;
         _selectLockoutUntil = DateTime.MinValue;
         SetState(BotState.ReinstanceDialogue);
@@ -404,11 +404,14 @@ public sealed partial class RouteManager
                     }
                     if (_certRadioTry >= GameUiHelper.InspectTabRadioNodes.Length)
                     {
-                        Plugin.Log.Warning($"[DiademGatherer] Couldn't switch to inspect tab {_certTab}; skipping it.");
+                        Plugin.Log.Warning($"Couldn't switch to inspect tab {_certTab}; skipping it.");
                         AdvanceCertTab();
                         return;
                     }
-                    GameUiHelper.ClickButton(win, GameUiHelper.InspectTabRadioNodes[_certRadioTry]);
+                    // Try the expected radio node for this tab first (3=MIN, 4=BTN, 5=FSH),
+                    // falling back through the remaining nodes only on mismatch.
+                    var radioIdx = (_certTab + _certRadioTry) % GameUiHelper.InspectTabRadioNodes.Length;
+                    GameUiHelper.ClickButton(win, GameUiHelper.InspectTabRadioNodes[radioIdx]);
                     _certRadioTry++;
                     _uiActionAt = DateTime.UtcNow + TimeSpan.FromMilliseconds(900);
                     return;
@@ -427,7 +430,7 @@ public sealed partial class RouteManager
                     // while crafting has logged every turn-in since v0.1.6.
                     // Each entry is self-dating, which is what makes a rate
                     // recoverable after the fact.
-                    Plugin.Log.Information($"[DiademGatherer] Certify score: {CertTabName(_certTab)} "
+                    Plugin.Log.Information($"Certify score: {CertTabName(_certTab)} "
                         + (tabScore < 0 ? "unreadable" : $"reads {tabScore:N0}")
                         + $" / cap {_config.MaxAccumulatedScore:N0}");
 
@@ -444,9 +447,18 @@ public sealed partial class RouteManager
                         }
                     }
 
+                    if (!GameUiHelper.IsButtonEnabled(win, GameUiHelper.InspectAutoSubmitNode))
+                    {
+                        Plugin.Log.Debug($"Nothing to certify on tab {_certTab}.");
+                        AdvanceCertTab();
+                        return;
+                    }
+
                     // Never cap: one inspection pays ~1.8k scrips, so break off
                     // and spend at Enie before starting a batch that would
-                    // overflow, then come back and finish certifying.
+                    // overflow, then come back and finish certifying. Checked
+                    // AFTER verifying this tab actually has items to submit, so
+                    // an empty tab never triggers a pointless round-trip.
                     if (NeedsScripDumpBeforeCert())
                     {
                         Plugin.ChatGui.Print(
@@ -460,12 +472,6 @@ public sealed partial class RouteManager
                         return;
                     }
 
-                    if (!GameUiHelper.IsButtonEnabled(win, GameUiHelper.InspectAutoSubmitNode))
-                    {
-                        Plugin.Log.Debug($"[DiademGatherer] Nothing to certify on tab {_certTab}.");
-                        AdvanceCertTab();
-                        return;
-                    }
                     GameUiHelper.ClickButton(win, GameUiHelper.InspectAutoSubmitNode);
                     _certPhase  = 2;
                     _uiActionAt = DateTime.UtcNow + TimeSpan.FromSeconds(1.2);
@@ -528,7 +534,7 @@ public sealed partial class RouteManager
         // readable for the per-class cap, so it isn't gated on the mode.
         if (_certTab > 2)
         {
-            Plugin.Log.Debug("[DiademGatherer] Certification complete.");
+            Plugin.Log.Debug("Certification complete.");
             GameUiHelper.CloseAddon("HWDGathereInspect");
             ProceedToShoppingOrEntry();
         }

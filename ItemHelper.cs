@@ -22,12 +22,18 @@ public static class ItemHelper
 
         const string prefix = "Grade 4 Artisanal Skybuilders'";
         var list = new List<(string Name, uint Job)>();
-        foreach (var item in Plugin.DataManager.GetExcelSheet<LuminaItem>())
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in Plugin.DataManager.GetExcelSheet<LuminaRecipe>())
         {
-            var name = item.Name.ExtractText();
+            var result = row.ItemResult.ValueNullable;
+            if (result == null) continue;
+            var name = result.Value.Name.ExtractText();
             if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            var (_, job) = ResolveRecipe(name);
-            if (job != 0) list.Add((name, job));
+            if (!seen.Add(name)) continue;
+
+            var job = 8 + row.CraftType.RowId; // CraftType 0..7 → jobs 8..15
+            RecipeCache[name] = ((ushort)row.RowId, job);
+            list.Add((name, job));
         }
 
         _artisanalCache = list.OrderBy(x => x.Job).ToList();
@@ -51,7 +57,7 @@ public static class ItemHelper
         }
 
         if (found.Item1 == 0)
-            Plugin.Log.Warning($"[DiademGatherer] No recipe found for \"{resultItemName}\".");
+            Plugin.Log.Warning($"No recipe found for \"{resultItemName}\".");
 
         RecipeCache[resultItemName] = found;
         return found;
@@ -74,7 +80,7 @@ public static class ItemHelper
         }
 
         if (found == 0)
-            Plugin.Log.Warning($"[DiademGatherer] Could not resolve item \"{name}\" from the Item sheet.");
+            Plugin.Log.Warning($"Could not resolve item \"{name}\" from the Item sheet.");
 
         IdCache[name] = found;
         return found;

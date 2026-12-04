@@ -156,9 +156,12 @@ public sealed partial class RouteManager : IDisposable
     // we're still moving rather than after a full stop at the waypoint.
     private const float HandoffRadius   = 40f;
 
+    public Func<bool>? OtherBotRunning  { get; set; }
+
     public BotState CurrentState        => _state;
     public bool     IsRunning           => _running;
     public bool     IsPaused            => _paused;
+    public int      GathersThisInstance => _gathersThisInstance;
     public bool     NavmeshAvailable    => _nav.IsAvailable;
     public bool     AutoHookAvailable   => _autoHook.IsAvailable;
     public bool     NavReady            => _nav.IsReady();
@@ -175,12 +178,25 @@ public sealed partial class RouteManager : IDisposable
         }
     }
 
-    // For UI: which phase + position-in-sequence
+    // For UI: which phase + position-in-sequence (or current reinstance step).
     public string PlaybackInfo
     {
         get
         {
             if (!_running) return "—";
+
+            switch (_state)
+            {
+                case BotState.WaitingForInstance:      return "Waiting to enter the Diadem";
+                case BotState.ReinstanceLeaving:       return "Leaving the Diadem…";
+                case BotState.ReinstanceWaitFirmament: return "Waiting for the Firmament…";
+                case BotState.ReinstanceCertifying:    return $"Certifying loot at Flotpassant ({CertTabName(_certTab)})";
+                case BotState.ReinstanceShopping:      return "Spending scrips at Enie";
+                case BotState.ReinstanceRepairing:     return "Repairing gear";
+                case BotState.ReinstanceDialogue:      return "Re-entering via Aurvael";
+                case BotState.ReinstanceWaitDiadem:    return "Entering the Diadem…";
+                case BotState.AugerPhase:              return $"Firing Aetheromatic Auger ({CurrentLabel})";
+            }
 
             // Fishing has no sequence to be a position within; what matters is
             // the hole and how it's going.
@@ -213,6 +229,11 @@ public sealed partial class RouteManager : IDisposable
     public void Start()
     {
         if (_running) return;
+        if (OtherBotRunning?.Invoke() == true)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] Stop the Crafting/Shop loop before starting a route.");
+            return;
+        }
 
         // Resolve (and log) the auger's reach up front, so a run that never fires
         // can be explained from the top of the log rather than guessed at.
@@ -238,8 +259,7 @@ public sealed partial class RouteManager : IDisposable
         if (!route.IsReady(_config))
         {
             Plugin.ChatGui.PrintError(
-                $"[DiademGatherer] {route.Name} has unrecorded nodes — " +
-                "record them in-game first (Recorder panel or /diadem rec).");
+                $"[DiademGatherer] {route.Name} has unrecorded nodes — cannot start.");
             return;
         }
 
@@ -700,14 +720,14 @@ public sealed partial class RouteManager : IDisposable
         {
             if (!TryGetCurrentPosition(out pos, out label))
             {
-                Plugin.Log.Warning($"[DiademGatherer] No recorded position for {label}; skipping.");
+                Plugin.Log.Warning($"No recorded position for {label}; skipping.");
                 SkipNode();
                 return;
             }
             range = ArrivalRadius;
         }
 
-        Plugin.Log.Debug($"[DiademGatherer] Flying to {label} @ {pos} (attempt {_moveAttempts + 1})");
+        Plugin.Log.Debug($"Flying to {label} @ {pos} (attempt {_moveAttempts + 1})");
         if (_nav.MoveCloseTo(pos, fly: true, range: range))
         {
             _lastPos      = Plugin.ObjectTable.LocalPlayer?.Position ?? Vector3.Zero;
@@ -722,7 +742,7 @@ public sealed partial class RouteManager : IDisposable
         _moveAttempts++;
         if (_moveAttempts >= MaxMoveAttempts)
         {
-            Plugin.Log.Warning($"[DiademGatherer] vnavmesh rejected move to {label} " +
+            Plugin.Log.Warning($"vnavmesh rejected move to {label} " +
                                $"{MaxMoveAttempts}x; skipping.");
             if (_inDetour) EndDetour();
             else           SkipNode();
@@ -770,7 +790,7 @@ public sealed partial class RouteManager : IDisposable
             _lastMoveAt = DateTime.UtcNow; // rate-limit follow-ups
             if (_stuckActions <= 2)
             {
-                Plugin.Log.Debug($"[DiademGatherer] Stuck for 3s ({_stuckActions}/2) — jumping.");
+                Plugin.Log.Debug($"Stuck for 3s ({_stuckActions}/2) — jumping.");
                 SkillCaster.TryUseGeneralAction(SkillCaster.GeneralActionJump);
             }
             else
@@ -800,7 +820,7 @@ public sealed partial class RouteManager : IDisposable
                     return;
                 }
 
-                Plugin.Log.Warning($"[DiademGatherer] Still stuck after jumps — recalculating path " +
+                Plugin.Log.Warning($"Still stuck after jumps — recalculating path " +
                                    $"({_stuckRepaths}/{MaxStuckRepaths}).");
                 _nav.Stop();
                 _moveAttempts = 0;
@@ -839,7 +859,7 @@ public sealed partial class RouteManager : IDisposable
                 // Path ended too far away (unreachable perch etc.) — give up cleanly.
                 if (toMob > AugerRange + 5f)
                 {
-                    Plugin.Log.Warning($"[DiademGatherer] Detour approach ended {toMob:F0}y from target; resuming route.");
+                    Plugin.Log.Warning($"Detour approach ended {toMob:F0}y from target; resuming route.");
                     EndDetour();
                     return;
                 }
@@ -862,12 +882,12 @@ public sealed partial class RouteManager : IDisposable
                 }
 
                 Plugin.Log.Information(
-                    $"[DiademGatherer] Detour auger refused at {toMob:F0}y "
+                    $"Detour auger refused at {toMob:F0}y "
                     + $"(gauge={detGauge}, attempt {_augerAttempts + 1}): {detWhy}");
                 _augerAttempts++;
                 if (_augerAttempts >= 3)
                 {
-                    Plugin.Log.Warning($"[DiademGatherer] Couldn't fire at detour target " +
+                    Plugin.Log.Warning($"Couldn't fire at detour target " +
                                        $"(dist={toMob:F0}); resuming route.");
                     EndDetour();
                     return;
@@ -878,7 +898,7 @@ public sealed partial class RouteManager : IDisposable
 
             if (TimeSinceEntered > NavTimeout)
             {
-                Plugin.Log.Warning("[DiademGatherer] Detour flight timed out; resuming route.");
+                Plugin.Log.Warning("Detour flight timed out; resuming route.");
                 _nav.Stop();
                 EndDetour();
             }
@@ -906,7 +926,7 @@ public sealed partial class RouteManager : IDisposable
             _handoffScanAt = DateTime.UtcNow + TimeSpan.FromMilliseconds(150);
             if (FindGatheringNode(target, _config.NodeSearchRadius) != null)
             {
-                Plugin.Log.Debug($"[DiademGatherer] Node visible near {label} (dist={dist:F1}) — approaching.");
+                Plugin.Log.Debug($"Node visible near {label} (dist={dist:F1}) — approaching.");
                 OnArrival();
                 return;
             }
@@ -914,7 +934,7 @@ public sealed partial class RouteManager : IDisposable
 
         if (dist <= ArrivalRadius || (stopped && dist < 20f))
         {
-            Plugin.Log.Debug($"[DiademGatherer] Arrived at {label} (dist={dist:F1})");
+            Plugin.Log.Debug($"Arrived at {label} (dist={dist:F1})");
             OnArrival();
             return;
         }
@@ -922,7 +942,7 @@ public sealed partial class RouteManager : IDisposable
         if (TimeSinceEntered > NavTimeout)
         {
             Plugin.Log.Warning(
-                $"[DiademGatherer] Nav timeout to {label} (dist={dist:F1}). " +
+                $"Nav timeout to {label} (dist={dist:F1}). " +
                 "Is the vnavmesh mesh built for this area? Skipping.");
             _nav.Stop();
             SkipNode();
@@ -977,7 +997,7 @@ public sealed partial class RouteManager : IDisposable
         // so don't sit waiting for it at the following waypoints.
         _chainIntact = false;
         _emptyNodeStreak++;
-        Plugin.Log.Warning($"[DiademGatherer] {reason} at {CurrentLabel} " +
+        Plugin.Log.Warning($"{reason} at {CurrentLabel} " +
                            $"(empty streak {_emptyNodeStreak}); advancing.");
 
         if (_emptyNodeStreak == 3)
@@ -1164,7 +1184,7 @@ public sealed partial class RouteManager : IDisposable
             // range so it's obvious whether the scan radius is the limit or the
             // route simply has none of them nearby.
             var nearby = NearbyMonsters(AugerRange * 2.5f);
-            Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: auger charged but no target "
+            Plugin.Log.Information($"{CurrentLabel}: auger charged but no target "
                 + $"within {AugerRange:0.#}y. Nearby: "
                 + (nearby.Count == 0 ? "nothing alive in scan range" : string.Join("; ", nearby)));
             EndAugerPhase();
@@ -1181,7 +1201,7 @@ public sealed partial class RouteManager : IDisposable
 
         if (SkillCaster.TryUseActionOnTarget(DiademData.AugerActionId, target.GameObjectId, out var why))
         {
-            Plugin.Log.Information($"[DiademGatherer] Auger FIRED at {target.Name.TextValue} "
+            Plugin.Log.Information($"Auger FIRED at {target.Name.TextValue} "
                 + $"at {dist2:F0}y (gauge={gauge}).");
             _augerAttempts = 0;
             _augerNextTry  = DateTime.UtcNow + AugerShotSpacing; // let the cast resolve, then look again
@@ -1192,7 +1212,7 @@ public sealed partial class RouteManager : IDisposable
         // goes in the log: a bare "refused" can't tell range from facing from a
         // target the auger was never allowed to hit.
         Plugin.Log.Information(
-            $"[DiademGatherer] Auger refused at {target.Name.TextValue} at {dist2:F0}y "
+            $"Auger refused at {target.Name.TextValue} at {dist2:F0}y "
             + $"(gauge={gauge}, attempt {_augerAttempts + 1}): {why}");
         _augerAttempts++;
         if (_augerAttempts >= 2) { EndAugerPhase(); return; }

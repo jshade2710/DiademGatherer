@@ -122,7 +122,7 @@ public sealed class AutoHookIPC
         }
         catch (Exception ex)
         {
-            Plugin.Log.Debug($"[DiademGatherer] Couldn't check AutoHook's presets: {ex.Message}");
+            Plugin.Log.Debug($"Couldn't check AutoHook's presets: {ex.Message}");
             return null;
         }
     }
@@ -132,12 +132,12 @@ public sealed class AutoHookIPC
         try
         {
             call();
-            Plugin.Log.Debug($"[DiademGatherer] → AutoHook IPC: {label}");
+            Plugin.Log.Debug($"→ AutoHook IPC: {label}");
             return true;
         }
         catch (Exception ex)
         {
-            Plugin.Log.Debug($"[DiademGatherer] AutoHook IPC {label} failed: {ex.Message}");
+            Plugin.Log.Debug($"AutoHook IPC {label} failed: {ex.Message}");
             return false;
         }
     }
@@ -148,15 +148,15 @@ public sealed class AutoHookIPC
         {
             var ok = Plugin.CommandManager.ProcessCommand(command);
             if (!ok)
-                Plugin.Log.Warning($"[DiademGatherer] AutoHook did not accept \"{command}\" " +
+                Plugin.Log.Warning($"AutoHook did not accept \"{command}\" " +
                                    "(is AutoHook installed and enabled?).");
             else
-                Plugin.Log.Debug($"[DiademGatherer] → AutoHook: {command}");
+                Plugin.Log.Debug($"→ AutoHook: {command}");
             return ok;
         }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, $"[DiademGatherer] Sending \"{command}\" to AutoHook failed");
+            Plugin.Log.Error(ex, $"Sending \"{command}\" to AutoHook failed");
             return false;
         }
     }

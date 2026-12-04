@@ -188,7 +188,7 @@ public sealed partial class RouteManager
         spots.Add(new SavedVector3(me.Value));
         if (spots.Count > MaxLearnedSpotsPerNode) spots.RemoveAt(0);
         _config.Save();
-        Plugin.Log.Debug($"[DiademGatherer] Learned approach spot #{spots.Count} for {CurrentLabel} " +
+        Plugin.Log.Debug($"Learned approach spot #{spots.Count} for {CurrentLabel} " +
                          $"@ {new SavedVector3(me.Value)}");
     }
 
@@ -203,7 +203,7 @@ public sealed partial class RouteManager
     {
         if (index == 0 && TryGetLearnedSpot(nodePos, out var learned))
         {
-            Plugin.Log.Debug($"[DiademGatherer] {CurrentLabel}: approach via learned spot {learned}");
+            Plugin.Log.Debug($"{CurrentLabel}: approach via learned spot {learned}");
             return learned;
         }
         if (index <= 1)
@@ -214,15 +214,15 @@ public sealed partial class RouteManager
             var ang   = Random.Shared.NextSingle() * MathF.Tau;
             var probe = nodePos + new Vector3(MathF.Cos(ang) * NodeAimOffset, 0f, MathF.Sin(ang) * NodeAimOffset);
             var snapped = _nav.Reachable(probe);
-            Plugin.Log.Debug($"[DiademGatherer] {CurrentLabel}: approach via mesh point {snapped} (node {nodePos})");
+            Plugin.Log.Debug($"{CurrentLabel}: approach via mesh point {snapped} (node {nodePos})");
             return snapped;
         }
         if (index == 2)
         {
-            Plugin.Log.Debug($"[DiademGatherer] {CurrentLabel}: approach via raw node position {nodePos}");
+            Plugin.Log.Debug($"{CurrentLabel}: approach via raw node position {nodePos}");
             return nodePos;
         }
-        Plugin.Log.Debug($"[DiademGatherer] {CurrentLabel}: approach via recorded waypoint {wpPos}");
+        Plugin.Log.Debug($"{CurrentLabel}: approach via recorded waypoint {wpPos}");
         return wpPos;
     }
 
@@ -244,7 +244,7 @@ public sealed partial class RouteManager
         var text = message.TextValue;
         if (text.Contains("in flight", StringComparison.OrdinalIgnoreCase))
         {
-            Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: '{text}' — forcing a landing.");
+            Plugin.Log.Information($"{CurrentLabel}: '{text}' — forcing a landing.");
             _forceLanding      = true;
             _forceLandSpot     = null;
             _forceLandDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
@@ -254,7 +254,7 @@ public sealed partial class RouteManager
         }
         else if (text.Contains("jumping", StringComparison.OrdinalIgnoreCase))
         {
-            Plugin.Log.Debug($"[DiademGatherer] {CurrentLabel}: '{text}' — retrying shortly.");
+            Plugin.Log.Debug($"{CurrentLabel}: '{text}' — retrying shortly.");
             _gatherStep = DateTime.UtcNow + TimeSpan.FromMilliseconds(400);
         }
     }
@@ -278,7 +278,7 @@ public sealed partial class RouteManager
         // normal approach retry rather than grinding here.
         if (DateTime.UtcNow > _forceLandDeadline)
         {
-            Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: force-land timed out; resuming approach.");
+            Plugin.Log.Information($"{CurrentLabel}: force-land timed out; resuming approach.");
             _forceLanding = false;
             _navIssued    = false;
             _navTarget    = null;
@@ -304,7 +304,7 @@ public sealed partial class RouteManager
                               MathF.Sin(Random.Shared.NextSingle() * MathF.Tau));
 
             _forceLandSpot = _nav.Reachable(origin + dir * RetreatDistance);
-            Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: backing off to {_forceLandSpot} to re-approach.");
+            Plugin.Log.Information($"{CurrentLabel}: backing off to {_forceLandSpot} to re-approach.");
             _nav.MoveCloseTo(_forceLandSpot.Value, fly: true, range: 2f);
             _gatherStep = DateTime.UtcNow + TimeSpan.FromMilliseconds(600);
             return;
@@ -370,13 +370,13 @@ public sealed partial class RouteManager
                 // beforehand puts a visible hitch in the middle of every approach.
                 _nav.MoveAlong(_pathBuilder.Path, fly: true);
                 _groundLegCount = _pathBuilder.GroundLegCount;
-                Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: combined path, " +
+                Plugin.Log.Information($"{CurrentLabel}: combined path, " +
                                  $"{_pathBuilder.Path.Count} waypoints ({_groundLegCount} on the ground).");
                 _pathBuilder.Reset();
                 return true;
             }
 
-            Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: no combined path — direct move.");
+            Plugin.Log.Information($"{CurrentLabel}: no combined path — direct move.");
             _pathBuilder.Reset();
         }
 
@@ -411,7 +411,7 @@ public sealed partial class RouteManager
         // and a ground route from there is no better than the one we're replacing.
         if (MathF.Abs(anchor.Y - to.Y) > TierGap) return null;
 
-        Plugin.Log.Debug($"[DiademGatherer] {label ?? CurrentLabel}: target is "
+        Plugin.Log.Debug($"{label ?? CurrentLabel}: target is "
             + $"{to.Y - floorY:+0.#;-0.#}y off our floor — anchoring the ground leg "
             + $"at <{anchor.X:F1}, {anchor.Y:F1}, {anchor.Z:F1}>.");
         return anchor;
@@ -511,7 +511,7 @@ public sealed partial class RouteManager
         // Heartbeat so a stall is never silent in the log again.
         if (DateTime.UtcNow >= _approachLogAt)
         {
-            Plugin.Log.Information($"[DiademGatherer] {CurrentLabel} approach: h={hSep:F1} v={vSep:F1} " +
+            Plugin.Log.Information($"{CurrentLabel} approach: h={hSep:F1} v={vSep:F1} " +
                              $"mounted={Plugin.Condition[ConditionFlag.Mounted]} " +
                              $"inFlight={Plugin.Condition[ConditionFlag.InFlight]} navBusy={_nav.IsBusy()}");
             _approachLogAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);
@@ -572,7 +572,7 @@ public sealed partial class RouteManager
                 _navTarget = null;
                 _navIssued = false;
                 _nav.Stop();
-                Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: stalled at h={hSep:F1} — " +
+                Plugin.Log.Information($"{CurrentLabel}: stalled at h={hSep:F1} — " +
                                  $"trying approach target #{_navCandidate}.");
                 return;
             }
@@ -656,7 +656,7 @@ public sealed partial class RouteManager
         }
 
         GameUiHelper.OpenNodeInteraction(_nativeNode.Address);
-        Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: interacting (h={hSep:F1} v={vSep:F1} " +
+        Plugin.Log.Information($"{CurrentLabel}: interacting (h={hSep:F1} v={vSep:F1} " +
                          $"mounted={Plugin.Condition[ConditionFlag.Mounted]} " +
                          $"inFlight={Plugin.Condition[ConditionFlag.InFlight]})");
         // GBR allows up to 1100 ms for the window to appear (≈600 ms for Mounted
@@ -719,7 +719,7 @@ public sealed partial class RouteManager
             // exhaust it: the chain's successor only appears once this node is
             // depleted, and leaving integrity behind forfeits everything after it.
             var ids = string.Join(",", slots.Select(GameUiHelper.GatheringSlotItemId));
-            Plugin.Log.Warning($"[DiademGatherer] {CurrentLabel}: node has none of the route's items " +
+            Plugin.Log.Warning($"{CurrentLabel}: node has none of the route's items " +
                                $"(slots: {ids}) — exhausting it anyway to keep the chain alive.");
             pick = slots[0];
         }
@@ -733,7 +733,7 @@ public sealed partial class RouteManager
         var gpHere = Plugin.ObjectTable.LocalPlayer?.CurrentGp ?? 0;
         if (_lastGp > 0 && gpHere > _lastGp + GpProcThreshold)
         {
-            Plugin.Log.Debug($"[DiademGatherer] {CurrentLabel}: GP proc (+{gpHere - _lastGp}) — re-casting buffs.");
+            Plugin.Log.Debug($"{CurrentLabel}: GP proc (+{gpHere - _lastGp}) — re-casting buffs.");
             _castThisNode.Clear();
             _precastDone  = false;   // burst nodes run the whole priority again
             _gatherBuffed = false;   // normal nodes get Bountiful again
@@ -861,7 +861,7 @@ public sealed partial class RouteManager
             // Skipping used to be silent, which is why the auger sitting idle on a
             // whole route went unexplained. -1 means the gauge couldn't be read at
             // all (HUD element hidden?), which is a different problem to a low charge.
-            Plugin.Log.Information($"[DiademGatherer] {CurrentLabel}: no auger — "
+            Plugin.Log.Information($"{CurrentLabel}: no auger — "
                 + (gauge < 0 ? "gauge unreadable (is the Diadem aether gauge on screen?)"
                              : $"gauge {gauge} below {DiademData.AugerGaugeReady}"));
         }

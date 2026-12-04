@@ -75,7 +75,7 @@ public sealed class SkillCaster
         }
 
         if (found == 0)
-            Plugin.Log.Warning($"[DiademGatherer] Could not resolve action \"{name}\" from the Action sheet " +
+            Plugin.Log.Warning($"Could not resolve action \"{name}\" from the Action sheet " +
                                "(non-English client?).");
 
         _idCache[name] = found;
@@ -102,7 +102,7 @@ public sealed class SkillCaster
         if (am == null || am->GetActionStatus(ActionType.Action, id) != 0) return false;
 
         bool ok = am->UseAction(ActionType.Action, id);
-        if (ok) Plugin.Log.Debug($"[DiademGatherer] Cast {name} ({id})");
+        if (ok) Plugin.Log.Debug($"Cast {name} ({id})");
         return ok;
     }
 
@@ -193,11 +193,11 @@ public sealed class SkillCaster
         }
         catch (Exception ex)
         {
-            Plugin.Log.Warning($"[DiademGatherer] Couldn't read action {actionId}'s range: {ex.Message}");
+            Plugin.Log.Warning($"Couldn't read action {actionId}'s range: {ex.Message}");
         }
 
         RangeCache[actionId] = range;
-        Plugin.Log.Information($"[DiademGatherer] Action {actionId} range per the game's own sheet: "
+        Plugin.Log.Information($"Action {actionId} range per the game's own sheet: "
             + (range < 0 ? "weapon range (sheet says -1)" : $"{range:0.#}y"));
         return range;
     }

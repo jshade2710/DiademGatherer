@@ -1,4 +1,4 @@
-﻿using Dalamud.Memory;
+using Dalamud.Memory;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
@@ -39,7 +39,7 @@ public static unsafe class GameUiHelper
         }
 
         addon->FireCallback((uint)ints.Length, values, updateState);
-        Plugin.Log.Debug($"[DiademGatherer] Callback {addonName} [{string.Join(",", ints)}]");
+        Plugin.Log.Debug($"Callback {addonName} [{string.Join(",", ints)}]");
         return true;
     }
 
@@ -106,7 +106,7 @@ public static unsafe class GameUiHelper
                 catch { /* ignore */ }
             }
         }
-        Plugin.Log.Warning($"[DiademGatherer] SelectString open but no entry contains \"{contains}\".");
+        Plugin.Log.Warning($"SelectString open but no entry contains \"{contains}\".");
         return false;
     }
 
@@ -166,7 +166,7 @@ public static unsafe class GameUiHelper
         }
 
         addon->FireCallback((uint)ints.Length, values, updateState);
-        Plugin.Log.Debug($"[DiademGatherer] Callback {name} [{string.Join(",", ints)}] (unchecked)");
+        Plugin.Log.Debug($"Callback {name} [{string.Join(",", ints)}] (unchecked)");
     }
 
     // Aetheromatic Auger gauge, read from the Diadem HUD element the same way
@@ -193,7 +193,7 @@ public static unsafe class GameUiHelper
         if (DateTime.UtcNow >= _gaugeWarnAt)
         {
             _gaugeWarnAt = DateTime.UtcNow + TimeSpan.FromMinutes(5);
-            Plugin.Log.Warning($"[DiademGatherer] Auger gauge read {value} is outside 0..{GaugeSanityMax} — "
+            Plugin.Log.Warning($"Auger gauge read {value} is outside 0..{GaugeSanityMax} — "
                              + "treating it as unreadable, so the auger won't fire.");
         }
         return -1;
@@ -260,9 +260,9 @@ public static unsafe class GameUiHelper
         try
         {
             var v = (int)addon->AtkValues[InspectScoreIdx].UInt;
-            // A score is 0..500,000; anything else means we're reading the wrong
-            // field, and we'd rather enforce nothing than enforce nonsense.
-            return v >= 0 && v <= 500_000 ? v : -1;
+            // Scores can finish above the 500,000 cap (not clamped by the game);
+            // keep a generous sanity ceiling to reject wrong-field garbage.
+            return v >= 0 && v <= 9_999_999 ? v : -1;
         }
         catch { return -1; }
     }
@@ -302,7 +302,7 @@ public static unsafe class GameUiHelper
 
         var data = stackalloc AtkEventData[1];
         addon->ReceiveEvent(evt->State.EventType, (int)evt->Param, evt, data);
-        Plugin.Log.Debug($"[DiademGatherer] Clicked node {nodeId} on {addonName} " +
+        Plugin.Log.Debug($"Clicked node {nodeId} on {addonName} " +
                          $"(evt={evt->State.EventType}, param={evt->Param}).");
         return true;
     }
@@ -536,9 +536,12 @@ public static unsafe class GameUiHelper
         int count = addon->AtkValuesCount > 3 ? (int)addon->AtkValues[3].UInt : 0;
         if (count <= 0) return -1;
 
-        // Locate the matching name string, then walk back to the start of the
+        // Locate the matching name string (exact match first so substrings like
+        // "Materia VII" vs "Materia VIII" or "Parasol" vs "Sky Blue Parasol"
+        // never hit the wrong row), then walk back to the start of the
         // contiguous string run it belongs to.
         int match = -1;
+        int fallbackMatch = -1;
         for (var i = 4; i < addon->AtkValuesCount; i++)
         {
             var v = addon->AtkValues[i];
@@ -546,8 +549,11 @@ public static unsafe class GameUiHelper
             string text;
             try { text = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value); }
             catch { continue; }
-            if (text.Contains(itemName, StringComparison.OrdinalIgnoreCase)) { match = i; break; }
+            if (string.Equals(text, itemName, StringComparison.OrdinalIgnoreCase)) { match = i; break; }
+            if (fallbackMatch < 0 && text.Contains(itemName, StringComparison.OrdinalIgnoreCase))
+                fallbackMatch = i;
         }
+        if (match < 0) match = fallbackMatch;
         if (match < 0) return -1;
 
         var runStart = match;

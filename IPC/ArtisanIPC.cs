@@ -52,7 +52,7 @@ public sealed class ArtisanIPC : IDisposable
         try { _craftItem?.InvokeAction(recipeId, amount); return true; }
         catch (Exception ex)
         {
-            Plugin.Log.Error(ex, "[DiademGatherer] Artisan.CraftItem failed");
+            Plugin.Log.Error(ex, "Artisan.CraftItem failed");
             return false;
         }
     }

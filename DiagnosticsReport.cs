@@ -91,6 +91,8 @@ public static class DiagnosticsReport
         sb.AppendLine($"playback  : {plugin.RouteManager.PlaybackInfo}");
         sb.AppendLine($"crafting  : {plugin.CraftingManager.CurrentState}");
         sb.AppendLine($"vnavmesh  : available={plugin.RouteManager.NavmeshAvailable} ready={plugin.RouteManager.NavReady}");
+        sb.AppendLine($"autohook  : available={plugin.RouteManager.AutoHookAvailable}");
+        sb.AppendLine($"artisan   : available={plugin.CraftingManager.ArtisanAvailable}");
         sb.AppendLine();
 
         sb.AppendLine("--- settings ---");
@@ -102,7 +104,7 @@ public static class DiagnosticsReport
         sb.AppendLine($"repair             : {cfg.EnableRepair} (below {cfg.RepairThreshold}%)");
         sb.AppendLine($"auto-reinstance    : {cfg.AutoReinstance} ({cfg.ReinstanceMinutes} min)");
         sb.AppendLine($"loop route         : {cfg.LoopRoute}");
-        sb.AppendLine($"score cap          : {cfg.MaxAccumulatedScore}");
+        sb.AppendLine($"score cap          : {(cfg.EnableScoreCap ? cfg.MaxAccumulatedScore.ToString("N0") : $"disabled ({cfg.MaxAccumulatedScore:N0})")}");
         sb.AppendLine($"learned spots      : {cfg.LearnedNodeSpotSets.Count} nodes");
         var fishHole = DiademData.FishingHoleByLabel(cfg.FishingHoleLabel);
         var ahPresetDesc = cfg.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(cfg.FishingHoleLabel)

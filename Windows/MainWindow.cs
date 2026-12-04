@@ -1,4 +1,5 @@
-﻿using Dalamud.Interface.Windowing;
+﻿using Dalamud.Interface;
+using Dalamud.Interface.Windowing;
 using Dalamud.Bindings.ImGui;
 using System.Numerics;
 
@@ -8,34 +9,68 @@ public sealed class MainWindow : Window
 {
     private readonly Plugin _plugin;
 
-    // Text colours
-    private static readonly Vector4 Green  = new(0.35f, 0.90f, 0.45f, 1f);
-    private static readonly Vector4 Red    = new(0.95f, 0.40f, 0.35f, 1f);
-    private static readonly Vector4 Amber  = new(0.98f, 0.80f, 0.30f, 1f);
-    private static readonly Vector4 Gray   = new(0.60f, 0.62f, 0.66f, 1f);
-    private static readonly Vector4 Accent = new(0.98f, 0.78f, 0.35f, 1f); // section headers
+    private enum NavPage { Gathering, Fishing, Crafting, Shop, Settings }
+    private NavPage       _page;
+    private GatheringMode _lastGatherMode = GatheringMode.Mining;
+    private string        _shopFilter     = "";
+    private string?       _lastReportPath;
+
+    // Palette (dark slate + warm gold accent, inspired by GBR & RSR)
+    private static readonly Vector4 Green     = new(0.35f, 0.90f, 0.48f, 1f);
+    private static readonly Vector4 Red       = new(0.95f, 0.40f, 0.36f, 1f);
+    private static readonly Vector4 Amber     = new(0.98f, 0.78f, 0.32f, 1f);
+    private static readonly Vector4 Gray      = new(0.60f, 0.63f, 0.68f, 1f);
+    private static readonly Vector4 Accent    = new(0.98f, 0.78f, 0.35f, 1f);
+    private static readonly Vector4 Cyan      = new(0.38f, 0.80f, 0.92f, 1f);
+
+    // Surfaces
+    private static readonly Vector4 SidebarBg = new(0.09f, 0.10f, 0.12f, 0.95f);
+    private static readonly Vector4 HeaderBg  = new(0.11f, 0.12f, 0.15f, 0.95f);
+    private static readonly Vector4 CardBg    = new(0.13f, 0.14f, 0.17f, 0.90f);
+    private static readonly Vector4 CardHiBg  = new(0.18f, 0.17f, 0.14f, 0.95f);
+    private static readonly Vector4 BorderCol = new(0.24f, 0.26f, 0.31f, 0.85f);
+    private static readonly Vector4 NavActBg  = new(0.98f, 0.78f, 0.35f, 0.14f);
+    private static readonly Vector4 NavHovBg  = new(1.00f, 1.00f, 1.00f, 0.06f);
 
     // Button fills
-    private static readonly Vector4 GoBtn     = new(0.14f, 0.52f, 0.24f, 1f);
-    private static readonly Vector4 StopBtn   = new(0.58f, 0.16f, 0.16f, 1f);
-    private static readonly Vector4 WarnBtn   = new(0.55f, 0.42f, 0.10f, 1f);
-    private static readonly Vector4 ActionBtn = new(0.12f, 0.42f, 0.52f, 1f);
+    private static readonly Vector4 GoBtn     = new(0.16f, 0.54f, 0.27f, 1f);
+    private static readonly Vector4 StopBtn   = new(0.62f, 0.18f, 0.18f, 1f);
+    private static readonly Vector4 WarnBtn   = new(0.58f, 0.43f, 0.12f, 1f);
+    private static readonly Vector4 ActionBtn = new(0.16f, 0.42f, 0.54f, 1f);
+
+    private static readonly string PluginVersion =
+        typeof(Plugin).Assembly.GetName().Version is { } v ? $"v{v.Major}.{v.Minor}.{v.Build}" : "";
 
     public MainWindow(Plugin plugin)
         : base("Diadem Gatherer##main")
     {
         _plugin = plugin;
+        Size          = new Vector2(760, 540);
+        SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(460, 380),
-            MaximumSize = new Vector2(780, 1000),
+            MinimumSize = new Vector2(640, 440),
+            MaximumSize = new Vector2(1100, 1000),
         };
+
+        if (plugin.Configuration.Mode == GatheringMode.Fishing)
+        {
+            _page = NavPage.Fishing;
+        }
+        else
+        {
+            _page = NavPage.Gathering;
+            _lastGatherMode = plugin.Configuration.Mode == GatheringMode.Botany
+                ? GatheringMode.Botany
+                : GatheringMode.Mining;
+        }
     }
 
-    private Configuration Cfg => _plugin.Configuration;
-    private RouteManager  Mgr => _plugin.RouteManager;
+    private Configuration   Cfg => _plugin.Configuration;
+    private RouteManager    Mgr => _plugin.RouteManager;
+    private CraftingManager Cft => _plugin.CraftingManager;
 
-    // ── Shared UI helpers ────────────────────────────────────────────────────
+    // ── Styling & shared helpers ─────────────────────────────────────────────
 
     private static Vector4 Shift(Vector4 c, float d)
         => new(Math.Clamp(c.X + d, 0, 1), Math.Clamp(c.Y + d, 0, 1), Math.Clamp(c.Z + d, 0, 1), c.W);
@@ -50,224 +85,877 @@ public sealed class MainWindow : Window
         return r;
     }
 
-    private static void Section(string title)
+    private readonly Dictionary<string, float> _cardHeights = new();
+    private string? _activeCardId;
+
+    private bool BeginCard(string id, Vector4? bg = null, Vector4? border = null)
     {
-        ImGui.Spacing();
+        _activeCardId = id;
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, bg ?? CardBg);
+        ImGui.PushStyleColor(ImGuiCol.Border,  border ?? BorderCol);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 10));
+        var h = _cardHeights.TryGetValue(id, out var saved) ? saved : 80f;
+        return ImGui.BeginChild(id, new Vector2(-1, h), true,
+            ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+    }
+
+    private void EndCard()
+    {
+        if (_activeCardId != null)
+        {
+            var measured = ImGui.GetCursorPosY() + 10f; // bottom WindowPadding
+            _cardHeights[_activeCardId] = MathF.Max(40f, measured);
+            _activeCardId = null;
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor(2);
+    }
+
+    private static void CardHeader(string title, string? rightText = null, Vector4? rightColor = null)
+    {
         ImGui.TextColored(Accent, title);
+        if (!string.IsNullOrEmpty(rightText))
+        {
+            var w = ImGui.CalcTextSize(rightText).X;
+            var avail = ImGui.GetContentRegionAvail().X;
+            ImGui.SameLine();
+            var cur = ImGui.GetCursorPosX();
+            var target = cur + avail - w;
+            if (target > cur) ImGui.SetCursorPosX(target);
+            if (rightColor.HasValue) ImGui.TextColored(rightColor.Value, rightText);
+            else                     ImGui.TextDisabled(rightText);
+        }
         ImGui.Separator();
         ImGui.Spacing();
     }
 
-    // A coloured "● STATUS" badge + trailing dim text.
-    private static void StatusBadge(string state, Vector4 color, string trailing)
+    private static void DrawBar(float fraction, Vector4 fill, string overlay, float height = 16f)
     {
-        ImGui.TextColored(color, "●");
-        ImGui.SameLine();
-        ImGui.TextColored(color, state);
-        if (!string.IsNullOrEmpty(trailing))
+        ImGui.PushStyleColor(ImGuiCol.PlotHistogram, fill);
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.08f, 0.09f, 0.11f, 1f));
+        ImGui.ProgressBar(Math.Clamp(fraction, 0f, 1f), new Vector2(-1, height), overlay);
+        ImGui.PopStyleColor(2);
+    }
+
+    private static void DrawStatusPill(string text, Vector4 color)
+    {
+        var draw   = ImGui.GetWindowDrawList();
+        var pos    = ImGui.GetCursorScreenPos();
+        var pad    = new Vector2(9, 4);
+        var label  = $"● {text}";
+        var tSize  = ImGui.CalcTextSize(label);
+        var bSize  = new Vector2(tSize.X + pad.X * 2, tSize.Y + pad.Y * 2);
+
+        var bgCol  = ImGui.ColorConvertFloat4ToU32(new Vector4(color.X, color.Y, color.Z, 0.16f));
+        var brdCol = ImGui.ColorConvertFloat4ToU32(new Vector4(color.X, color.Y, color.Z, 0.45f));
+        var txtCol = ImGui.ColorConvertFloat4ToU32(color);
+
+        draw.AddRectFilled(pos, pos + bSize, bgCol, 10f);
+        draw.AddRect(pos, pos + bSize, brdCol, 10f);
+        draw.AddText(pos + pad, txtCol, label);
+        ImGui.Dummy(bSize);
+    }
+
+    private void DrawIconText(FontAwesomeIcon icon, Vector4? color = null)
+    {
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
         {
-            ImGui.SameLine();
-            ImGui.TextDisabled(trailing);
+            if (color.HasValue) ImGui.TextColored(color.Value, icon.ToIconString());
+            else                ImGui.TextUnformatted(icon.ToIconString());
         }
     }
 
-    // ── Window ───────────────────────────────────────────────────────────────
+    // ── Window root ──────────────────────────────────────────────────────────
 
     public override void Draw()
     {
-        if (!ImGui.BeginTabBar("##tabs")) return;
-        if (ImGui.BeginTabItem("Routes##tabbot"))     { DrawBotTab();      ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Crafting##tabcraft")) { DrawCraftingTab(); ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Shop##tabshop"))      { DrawShopTab();     ImGui.EndTabItem(); }
-        if (ImGui.BeginTabItem("Settings##tabset"))   { DrawSettingsTab(); ImGui.EndTabItem(); }
-        ImGui.EndTabBar();
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 6f);
+        ImGui.PushStyleVar(ImGuiStyleVar.GrabRounding,  4f);
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding,  new Vector2(8, 5));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing,   new Vector2(8, 6));
+        ImGui.PushStyleColor(ImGuiCol.Border, BorderCol);
+
+        try
+        {
+            DrawTopHeader();
+            ImGui.Spacing();
+
+            var avail = ImGui.GetContentRegionAvail();
+            const float sidebarW = 152f;
+
+            // Left sidebar rail
+            ImGui.PushStyleColor(ImGuiCol.ChildBg, SidebarBg);
+            if (ImGui.BeginChild("##sidebar", new Vector2(sidebarW, avail.Y), true))
+            {
+                DrawSidebar();
+            }
+            ImGui.EndChild();
+            ImGui.PopStyleColor();
+
+            ImGui.SameLine();
+
+            // Right content pane
+            if (ImGui.BeginChild("##content", new Vector2(0, avail.Y), false))
+            {
+                switch (_page)
+                {
+                    case NavPage.Gathering: DrawGatheringPage(); break;
+                    case NavPage.Fishing:   DrawFishingPage();   break;
+                    case NavPage.Crafting:  DrawCraftingPage();  break;
+                    case NavPage.Shop:      DrawShopPage();      break;
+                    case NavPage.Settings:  DrawSettingsPage();  break;
+                }
+            }
+            ImGui.EndChild();
+        }
+        finally
+        {
+            ImGui.PopStyleColor();
+            ImGui.PopStyleVar(5);
+        }
     }
 
-    // ═════════════════════════════ Routes tab ══════════════════════════════════
+    // ── Persistent Top Status & Action Bar ───────────────────────────────────
 
-    private void DrawBotTab()
+    private void DrawTopHeader()
     {
-        ImGui.Spacing();
-
-        if (Mgr.IsRunning)
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, HeaderBg);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 8));
+        if (ImGui.BeginChild("##topbar", new Vector2(-1, 56), true,
+            ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
-            DrawRunningPanel();
-            ImGui.Spacing();
-            DrawRunControls();
+            // Determine status pill & summary lines
+            string  pillText;
+            Vector4 pillColor;
+            string  line1;
+            string  line2;
+
+            var terr = Plugin.ClientState.TerritoryType;
+            var zoneName = terr == DiademData.DiademTerritoryId    ? "The Diadem"
+                         : terr == DiademData.FirmamentTerritoryId ? "The Firmament"
+                         : "Outside Diadem";
+
+            var scrips = ItemHelper.ScripCount();
+            var scripStr = scrips >= 0 ? $"Scrips: {scrips:N0}/10k" : "Scrips: —";
+
+            if (Mgr.IsRunning)
+            {
+                if (Mgr.IsPaused) { pillText = "PAUSED"; pillColor = Amber; }
+                else if (Mgr.CurrentState is BotState.ReinstanceLeaving or BotState.ReinstanceWaitFirmament
+                         or BotState.ReinstanceCertifying or BotState.ReinstanceShopping
+                         or BotState.ReinstanceRepairing or BotState.ReinstanceDialogue
+                         or BotState.ReinstanceWaitDiadem)
+                {
+                    pillText = "REINSTANCING"; pillColor = Amber;
+                }
+                else { pillText = "RUNNING"; pillColor = Green; }
+
+                line1 = Mgr.PlaybackInfo;
+                line2 = $"{zoneName}  ·  {scripStr}";
+            }
+            else if (Cft.IsRunning)
+            {
+                pillText  = "CRAFTING";
+                pillColor = Green;
+                line1     = $"{Cft.StatusLabel}  ({Cft.CurrentGoalName})";
+                line2     = $"{zoneName}  ·  {scripStr}";
+            }
+            else
+            {
+                pillText  = "READY";
+                pillColor = Gray;
+                line1 = _page switch
+                {
+                    NavPage.Fishing   => $"{DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel).SpotName}  ·  {Cfg.FishingHoleLabel}",
+                    NavPage.Crafting  => $"Crafting Loop  ·  {Cfg.CraftGoals.Count(g => g.Enabled)} enabled goals",
+                    NavPage.Shop      => $"Scrip Shop  ·  {Cfg.PurchaseGoals.Count(g => g.Enabled)} enabled goals",
+                    _                 => $"{Mgr.SelectedRoute()?.Name ?? "Mining Route 1"}  ·  16 built-in nodes",
+                };
+                line2 = $"{zoneName}  ·  {scripStr}";
+            }
+
+            // Left: Pill + two-line status
+            ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 6f);
+            DrawStatusPill(pillText, pillColor);
+            ImGui.SameLine(0, 12);
+
+            var textY = ImGui.GetCursorPosY() - 6f;
+            ImGui.SetCursorPosY(textY);
+            ImGui.BeginGroup();
+            ImGui.TextUnformatted(line1);
+            ImGui.TextDisabled(line2);
+            ImGui.EndGroup();
+
+            // Right: Compact Instance Timer + Quick Action button(s)
+            const float rightBlockW = 240f;
+            var rightX = ImGui.GetWindowWidth() - rightBlockW - 12f;
+            if (rightX > ImGui.GetCursorPosX() + 180f)
+            {
+                ImGui.SameLine();
+                ImGui.SetCursorPos(new Vector2(rightX, 8f));
+                ImGui.BeginGroup();
+
+                // Instance timer mini readout (left half of right block)
+                ImGui.BeginGroup();
+                var elapsed = Mgr.InstanceElapsed;
+                var limit   = TimeSpan.FromMinutes(Cfg.ReinstanceMinutes);
+                if (elapsed.HasValue)
+                {
+                    var e   = elapsed.Value;
+                    var col = e >= limit ? Red : (e >= limit - TimeSpan.FromMinutes(15) ? Amber : Green);
+                    ImGui.TextColored(col, $"{(int)e.TotalHours}:{e.Minutes:D2}:{e.Seconds:D2} / {(int)limit.TotalHours}:{limit.Minutes:D2}");
+                    var frac = limit.TotalSeconds > 0 ? (float)(e.TotalSeconds / limit.TotalSeconds) : 0f;
+                    ImGui.PushStyleColor(ImGuiCol.PlotHistogram, col);
+                    ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.07f, 0.08f, 0.10f, 1f));
+                    ImGui.ProgressBar(Math.Clamp(frac, 0f, 1f), new Vector2(115, 6), "");
+                    ImGui.PopStyleColor(2);
+                }
+                else
+                {
+                    ImGui.TextDisabled("Instance: —");
+                    ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.07f, 0.08f, 0.10f, 1f));
+                    ImGui.ProgressBar(0f, new Vector2(115, 6), "");
+                    ImGui.PopStyleColor();
+                }
+                ImGui.EndGroup();
+
+                ImGui.SameLine(0, 10);
+
+                // Quick Stop / Start button
+                ImGui.SetCursorPosY(11f);
+                if (Mgr.IsRunning)
+                {
+                    if (AccentButton("Stop##hdrstop", StopBtn, new Vector2(105, 30))) Mgr.Stop();
+                }
+                else if (Cft.IsRunning)
+                {
+                    if (AccentButton("Stop##hdrcstop", StopBtn, new Vector2(105, 30))) Cft.Stop();
+                }
+                else
+                {
+                    DrawHeaderStartButton(new Vector2(105, 30));
+                }
+
+                ImGui.EndGroup();
+            }
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor();
+    }
+
+    private void DrawHeaderStartButton(Vector2 size)
+    {
+        if (_page == NavPage.Crafting)
+        {
+            var can = Cft.ArtisanAvailable && Cft.NavmeshAvailable;
+            if (!can) ImGui.BeginDisabled();
+            if (AccentButton("Start Craft##hdrst", GoBtn, size)) Cft.Start();
+            if (!can) ImGui.EndDisabled();
+            return;
+        }
+        if (_page == NavPage.Shop)
+        {
+            var can = Plugin.ClientState.TerritoryType == DiademData.FirmamentTerritoryId
+                   && Cft.NavmeshAvailable && ShopGoals.AnyPending(Cfg);
+            if (!can) ImGui.BeginDisabled();
+            if (AccentButton("Shop Now##hdrsh", GoBtn, size)) Cft.ForceShop();
+            if (!can) ImGui.EndDisabled();
             return;
         }
 
-        // Idle: status + mode + options + start.
-        var inDiadem = Plugin.ClientState.TerritoryType == DiademData.DiademTerritoryId;
-        StatusBadge("READY", Gray, inDiadem ? "in the Diadem" : "not in the Diadem");
-        ImGui.Spacing();
-        DrawModeSelector();
+        // Gathering or Fishing
+        var canStart = CanStartCurrentRoute(out _);
+        var label = Cfg.Mode == GatheringMode.Fishing ? "Start Fish##hdrf" : "Start Route##hdrr";
+        if (!canStart) ImGui.BeginDisabled();
+        if (AccentButton(label, GoBtn, size)) Mgr.Start();
+        if (!canStart) ImGui.EndDisabled();
+    }
 
-        if (Cfg.Mode == GatheringMode.Fishing)
+    // ── Left Sidebar Rail ────────────────────────────────────────────────────
+
+    private void DrawSidebar()
+    {
+        ImGui.Spacing();
+
+        SidebarItem(NavPage.Gathering, FontAwesomeIcon.Mountain,    "Gathering");
+        SidebarItem(NavPage.Fishing,   FontAwesomeIcon.Fish,        "Fishing");
+        SidebarItem(NavPage.Crafting,  FontAwesomeIcon.Hammer,      "Crafting");
+        SidebarItem(NavPage.Shop,      FontAwesomeIcon.ShoppingBag, "Scrip Shop");
+        SidebarItem(NavPage.Settings,  FontAwesomeIcon.Cog,         "Settings");
+
+        // Pin dependency health + version to bottom of sidebar
+        const float footerHeight = 96f;
+        var spaceLeft = ImGui.GetContentRegionAvail().Y - footerHeight;
+        if (spaceLeft > 4f) ImGui.Dummy(new Vector2(0, spaceLeft));
+
+        ImGui.Separator();
+        ImGui.Spacing();
+        ImGui.TextDisabled("DEPENDENCIES");
+        SidebarDepRow("vnavmesh", Mgr.NavmeshAvailable,  "Ready");
+        SidebarDepRow("AutoHook", Mgr.AutoHookAvailable, "IPC");
+        SidebarDepRow("Artisan",  Cft.ArtisanAvailable,  "Ready");
+
+        if (!string.IsNullOrEmpty(PluginVersion))
         {
-            Section("Fishing");
-            DrawFishingPanel();
+            ImGui.Spacing();
+            ImGui.TextDisabled($"DiademGatherer {PluginVersion}");
+        }
+    }
+
+    private void SidebarItem(NavPage page, FontAwesomeIcon icon, string label)
+    {
+        var active = _page == page;
+        var pos    = ImGui.GetCursorScreenPos();
+        var size   = new Vector2(ImGui.GetContentRegionAvail().X, 32f);
+        var draw   = ImGui.GetWindowDrawList();
+
+        var clicked = ImGui.InvisibleButton($"##nav_{page}", size);
+        var hovered = ImGui.IsItemHovered();
+
+        if (active)
+        {
+            draw.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(NavActBg), 5f);
+            draw.AddRectFilled(pos, pos + new Vector2(3f, size.Y), ImGui.ColorConvertFloat4ToU32(Accent), 2f);
+        }
+        else if (hovered)
+        {
+            draw.AddRectFilled(pos, pos + size, ImGui.ColorConvertFloat4ToU32(NavHovBg), 5f);
         }
 
-        Section("Options");
-        if (ImGui.BeginTable("##qopts", 2, ImGuiTableFlags.SizingStretchSame))
-        {
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(0);
-            Toggle("Certify loot", () => Cfg.EnableCertification, v => Cfg.EnableCertification = v,
-                "During each reinstance: Auto-submit + Request Inspection at Flotpassant "
-                + "before shopping / re-entering.");
-            ImGui.TableSetColumnIndex(1);
-            Toggle("Auto-reinstance", () => Cfg.AutoReinstance, v => Cfg.AutoReinstance = v,
-                "Leave and re-enter the Diadem via Aurvael when the instance timer hits the limit.");
+        // Icon + label
+        var textCol = active ? Accent : (hovered ? new Vector4(0.95f, 0.96f, 0.98f, 1f) : Gray);
+        ImGui.SetCursorScreenPos(pos + new Vector2(12f, 8f));
+        DrawIconText(icon, textCol);
+        ImGui.SetCursorScreenPos(pos + new Vector2(34f, 8f));
+        ImGui.TextColored(textCol, label);
 
-            if (Cfg.Mode != GatheringMode.Fishing)
+        ImGui.SetCursorScreenPos(pos + new Vector2(0, size.Y + 3f));
+
+        if (!clicked) return;
+        _page = page;
+
+        // Switching between Gathering and Fishing while idle syncs Cfg.Mode
+        // automatically so clicking the sidebar page selects the activity.
+        if (!Mgr.IsRunning)
+        {
+            if (page == NavPage.Fishing && Cfg.Mode != GatheringMode.Fishing)
+            {
+                Cfg.Mode = GatheringMode.Fishing;
+                Cfg.Save();
+            }
+            else if (page == NavPage.Gathering && Cfg.Mode == GatheringMode.Fishing)
+            {
+                Cfg.Mode = _lastGatherMode;
+                var first = DiademData.RoutesFor(Cfg.Mode).FirstOrDefault();
+                if (first != null) Cfg.SelectedRouteName = first.Name;
+                Cfg.Save();
+            }
+        }
+    }
+
+    private static void SidebarDepRow(string name, bool ok, string okLabel)
+    {
+        ImGui.TextColored(ok ? Green : Red, ok ? "●" : "○");
+        ImGui.SameLine(0, 6);
+        ImGui.TextDisabled(name);
+        var status = ok ? okLabel : "Off";
+        var w = ImGui.CalcTextSize(status).X;
+        ImGui.SameLine();
+        var cur = ImGui.GetCursorPosX();
+        var target = cur + ImGui.GetContentRegionAvail().X - w;
+        if (target > cur) ImGui.SetCursorPosX(target);
+        ImGui.TextColored(ok ? Green : Red, status);
+    }
+
+    // ═══════════════════════════ Gathering Page ══════════════════════════════
+
+    private void DrawGatheringPage()
+    {
+        if (Mgr.IsRunning && !Mgr.IsFishing)
+        {
+            DrawGatheringLiveCard();
+            ImGui.Spacing();
+        }
+
+        // Route selection cards (Mining vs Botany)
+        if (BeginCard("##gather_routes"))
+        {
+            CardHeader("Route Selection", "16 built-in nodes each");
+
+            if (Cfg.Mode is not (GatheringMode.Mining or GatheringMode.Botany))
+            {
+                Cfg.Mode = _lastGatherMode;
+                var first = DiademData.RoutesFor(Cfg.Mode).FirstOrDefault();
+                if (first != null) Cfg.SelectedRouteName = first.Name;
+                Cfg.Save();
+            }
+
+            if (Mgr.IsRunning) ImGui.BeginDisabled();
+            if (ImGui.BeginTable("##modecards", 2, ImGuiTableFlags.SizingStretchSame))
             {
                 ImGui.TableNextRow();
                 ImGui.TableSetColumnIndex(0);
-                Toggle("Loop route", () => Cfg.LoopRoute, v => Cfg.LoopRoute = v,
+                DrawModeCard(GatheringMode.Mining, "Mining Route 1",
+                    "Burst: R8, B8  ·  R6 Icetrap detour", SkillCaster.MinerJobId);
+
+                ImGui.TableSetColumnIndex(1);
+                DrawModeCard(GatheringMode.Botany, "Botany Route 1",
+                    "Burst: P8, G8  ·  Near-node Auger", SkillCaster.BotanistJobId);
+
+                ImGui.EndTable();
+            }
+            if (Mgr.IsRunning) ImGui.EndDisabled();
+        }
+        EndCard();
+
+        ImGui.Spacing();
+
+        // Firmament Score Card
+        DrawScoreCard(ExpectedJobForMode(Cfg.Mode));
+
+        ImGui.Spacing();
+
+        // Options Card
+        if (BeginCard("##gather_opts"))
+        {
+            CardHeader("Run Options");
+            if (ImGui.BeginTable("##gopts", 2, ImGuiTableFlags.SizingStretchSame))
+            {
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                Toggle("Certify loot at Flotpassant", () => Cfg.EnableCertification, v => Cfg.EnableCertification = v,
+                    "During each reinstance: Auto-submit + Request Inspection before shopping / re-entering.");
+                ImGui.TableSetColumnIndex(1);
+                Toggle("Auto-reinstance", () => Cfg.AutoReinstance, v => Cfg.AutoReinstance = v,
+                    "Leave and re-enter the Diadem via Aurvael when the instance timer hits the limit.");
+
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                Toggle("Loop route indefinitely", () => Cfg.LoopRoute, v => Cfg.LoopRoute = v,
                     "Repeat the cycle indefinitely.");
                 ImGui.TableSetColumnIndex(1);
-                Toggle("Auger monsters", () => Cfg.UseAuger, v => Cfg.UseAuger = v,
+                Toggle("Aetheromatic Auger", () => Cfg.UseAuger, v => Cfg.UseAuger = v,
                     "Shoot the Aetheromatic Auger at priority monsters (Icetrap first) after gathers and on the R6 detour.");
+                ImGui.EndTable();
             }
+        }
+        EndCard();
+
+        if (!Mgr.IsRunning)
+        {
+            ImGui.Spacing();
+            DrawRouteStartFooter("Start Gathering##startg");
+        }
+    }
+
+    private void DrawModeCard(GatheringMode mode, string title, string desc, uint jobId)
+    {
+        var selected = Cfg.Mode == mode;
+        var score    = Mgr.GatherScore(jobId);
+
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, selected ? CardHiBg : HeaderBg);
+        ImGui.PushStyleColor(ImGuiCol.Border,  selected ? Accent   : BorderCol);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10, 8));
+
+        if (ImGui.BeginChild($"##mc_{mode}", new Vector2(-1, 58), true,
+            ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
+        {
+            if (ImGui.RadioButton(title, selected))
+            {
+                Cfg.Mode        = mode;
+                _lastGatherMode = mode;
+                var first = DiademData.RoutesFor(mode).FirstOrDefault();
+                if (first != null) Cfg.SelectedRouteName = first.Name;
+                Cfg.Save();
+            }
+            if (score >= 0)
+            {
+                var capped = Cfg.EnableScoreCap && score >= Cfg.MaxAccumulatedScore;
+                var badge  = $"{score / 1000}k{(capped ? " ✓" : "")}";
+                var w      = ImGui.CalcTextSize(badge).X;
+                ImGui.SameLine();
+                var target = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - w;
+                if (target > ImGui.GetCursorPosX()) ImGui.SetCursorPosX(target);
+                ImGui.TextColored(capped ? Amber : Green, badge);
+            }
+            ImGui.TextDisabled(desc);
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor(2);
+    }
+
+    private void DrawGatheringLiveCard()
+    {
+        if (BeginCard("##gather_live", HeaderBg, new Vector4(Green.X, Green.Y, Green.Z, 0.45f)))
+        {
+            CardHeader("Live Telemetry", Mgr.SelectedRoute()?.Name ?? "", Green);
+
+            if (ImGui.BeginTable("##gkpis", 3, ImGuiTableFlags.SizingStretchSame))
+            {
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                ImGui.TextDisabled("Current Step");
+                ImGui.TextUnformatted(Mgr.PlaybackInfo);
+
+                ImGui.TableSetColumnIndex(1);
+                ImGui.TextDisabled("Gathers This Instance");
+                var gText = $"{Mgr.GathersThisInstance:N0}";
+                if (Mgr.InstanceElapsed is { TotalMinutes: >= 1 } ge && Mgr.GathersThisInstance > 0)
+                    gText += $"  (~{Mgr.GathersThisInstance / ge.TotalHours:N0}/hr)";
+                ImGui.TextUnformatted(gText);
+
+                ImGui.TableSetColumnIndex(2);
+                ImGui.TextDisabled("Auger Gauge");
+                var gauge = GameUiHelper.AugerGaugeValue();
+                if (gauge >= 0)
+                    ImGui.TextColored(gauge >= DiademData.AugerGaugeReady ? Green : Gray,
+                        $"{gauge} / {DiademData.AugerGaugeReady}{(gauge >= DiademData.AugerGaugeReady ? " ✓" : "")}");
+                else
+                    ImGui.TextDisabled("—");
+
+                ImGui.EndTable();
+            }
+
+            if (Mgr.CurrentState == BotState.FlyingToNode && !Mgr.NavReady)
+            {
+                ImGui.Spacing();
+                var prog = Mgr.NavBuildProgress;
+                ImGui.TextColored(Amber, prog >= 0
+                    ? $"Waiting for navmesh build… {prog * 100f:F0}%"
+                    : "Waiting for navmesh — is vnavmesh loaded?");
+            }
+
+            ImGui.Spacing();
+            DrawRunningActionRow(isFishing: false);
+        }
+        EndCard();
+    }
+
+    // ════════════════════════════ Fishing Page ═══════════════════════════════
+
+    private void DrawFishingPage()
+    {
+        if (Mgr.IsRunning && Mgr.IsFishing)
+        {
+            DrawFishingLiveCard();
+            ImGui.Spacing();
+        }
+
+        var hole = DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel);
+
+        // Hole Selector Card
+        if (BeginCard("##fish_hole"))
+        {
+            CardHeader("Fishing Hole", hole.HasBuiltInStands ? $"{hole.BuiltInStands!.Count} built-in stands" : "Sheet / manual stands",
+                       hole.HasBuiltInStands ? Green : Gray);
+
+            if (Mgr.IsRunning) ImGui.BeginDisabled();
+            ImGui.SetNextItemWidth(220);
+            if (ImGui.BeginCombo("##fhole", hole.Label))
+            {
+                foreach (var h in DiademData.FishingHoles)
+                {
+                    if (ImGui.Selectable(h.Label, h.Label == hole.Label))
+                    {
+                        Cfg.FishingHoleLabel = h.Label;
+                        Cfg.Save();
+                    }
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip($"{h.SpotName}\n{h.TargetFish}\n" +
+                                         $"{h.PointsEach} pts / {h.ScripsEach} scrips each\n" +
+                                         $"{h.Tug}, bites {h.BiteWindow}\nBait: {h.Bait}\n" +
+                                         $"{h.UmbralWeather}: {h.UmbralFish}");
+                }
+                ImGui.EndCombo();
+            }
+            if (Mgr.IsRunning) ImGui.EndDisabled();
+
+            ImGui.SameLine(0, 12);
+            ImGui.TextUnformatted($"{hole.SpotName}  ·  {hole.PointsEach} pts / {hole.ScripsEach} scrips");
+
+            ImGui.TextDisabled($"Target: {hole.TargetFish}  ·  Bait: {hole.Bait}");
+            ImGui.TextDisabled($"Tug: {hole.Tug} ({hole.BiteWindow})  ·  {hole.UmbralWeather}: {hole.UmbralFish}");
+        }
+        EndCard();
+
+        ImGui.Spacing();
+
+        // Fisher Score Card
+        DrawScoreCard(SkillCaster.FisherJobId);
+
+        ImGui.Spacing();
+
+        // Two-column: AutoHook Preset + Wariness Shuffle
+        if (ImGui.BeginTable("##fish_cols", 2, ImGuiTableFlags.SizingStretchSame))
+        {
+            ImGui.TableNextRow();
+            ImGui.TableSetColumnIndex(0);
+            if (BeginCard("##fish_preset"))
+            {
+                var hasBuiltIn = DiademFishingPresets.HasBuiltIn(hole.Label);
+                var isFisher   = (Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0) == SkillCaster.FisherJobId;
+                var gathering  = isFisher ? ItemHelper.CurrentGatheringStat() : -1;
+                string? statBadge = null;
+                Vector4? statCol  = null;
+                if (hasBuiltIn && Cfg.UseBuiltInAutoHookPreset && isFisher && gathering >= 0)
+                {
+                    var ok = gathering >= DiademFishingPresets.SweatfishMinGathering;
+                    statBadge = $"{gathering:N0} / {DiademFishingPresets.SweatfishMinGathering:N0} {(ok ? "✓" : "!")}";
+                    statCol   = ok ? Green : Red;
+                }
+
+                CardHeader("AutoHook Preset", statBadge, statCol);
+
+                if (hasBuiltIn)
+                {
+                    Toggle("Use built-in temporary preset", () => Cfg.UseBuiltInAutoHookPreset, v => Cfg.UseBuiltInAutoHookPreset = v,
+                        $"Feeds the bundled {hole.Label} preset into AutoHook as a temporary preset while fishing\n"
+                        + $"and removes it on stop/exit. Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering.");
+                }
+
+                if (hasBuiltIn && Cfg.UseBuiltInAutoHookPreset)
+                {
+                    if (!isFisher || gathering < 0)
+                        ImGui.TextDisabled($"Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering on Fisher.");
+                    else if (gathering < DiademFishingPresets.SweatfishMinGathering)
+                        ImGui.TextColored(Red, $"Need {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering (have {gathering:N0}).");
+                    else
+                        ImGui.TextDisabled("Temporary preset auto-removed on stop/exit.");
+                }
+                else
+                {
+                    ImGui.SetNextItemWidth(-1);
+                    var preset = Cfg.AutoHookPreset;
+                    if (ImGui.InputTextWithHint("##fpreset", "Exact AutoHook preset name", ref preset, 128))
+                        Cfg.AutoHookPreset = preset;
+                    if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip(
+                        "Exact, case-sensitive AutoHook preset name (trailing spaces count).");
+                }
+            }
+            EndCard();
+
+            ImGui.TableSetColumnIndex(1);
+            if (BeginCard("##fish_wary"))
+            {
+                var spotCount = hole.HasBuiltInStands
+                    ? $"{hole.BuiltInStands!.Count} built-in"
+                    : $"{Cfg.GetShuffleSavedPoints(hole.Label).Count} recorded";
+                CardHeader("Wariness Shuffle", spotCount);
+
+                Toggle("Move when fish grow wary", () => Cfg.FishReposition, v => Cfg.FishReposition = v,
+                    "Rotate to the next stand point on a timer to reset fish wariness.");
+                if (Cfg.FishReposition)
+                {
+                    ImGui.SetNextItemWidth(-1);
+                    int mins = Cfg.FishRepositionMinutes;
+                    if (ImGui.SliderInt("##fwary", ref mins, 10, 90, "Move after %d min")) Cfg.FishRepositionMinutes = mins;
+                    if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Observed at about 45 minutes in the Diadem.");
+                }
+            }
+            EndCard();
+
             ImGui.EndTable();
         }
 
         ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Spacing();
-        DrawStartButton();
-    }
 
-    private void DrawModeSelector()
-    {
-        if (Cfg.Mode is not (GatheringMode.Mining or GatheringMode.Botany or GatheringMode.Fishing))
-        { Cfg.Mode = GatheringMode.Mining; Cfg.Save(); }
-
-        bool changed = false;
-        changed |= ModeRadio("Mining##m", GatheringMode.Mining);
-        ImGui.SameLine();
-        changed |= ModeRadio("Botany##b", GatheringMode.Botany);
-        ImGui.SameLine();
-        changed |= ModeRadio("Fishing##f", GatheringMode.Fishing);
-        if (changed)
+        // Reinstance / Certify options
+        if (BeginCard("##fish_opts"))
         {
-            // Fishing has no routes to select between — one hole is the run.
-            if (Cfg.Mode != GatheringMode.Fishing)
+            CardHeader("Run Options");
+            if (ImGui.BeginTable("##fopts", 2, ImGuiTableFlags.SizingStretchSame))
             {
-                var first = DiademData.RoutesFor(Cfg.Mode).FirstOrDefault();
-                if (first != null) Cfg.SelectedRouteName = first.Name;
-            }
-            Cfg.Save();
-        }
-
-        ImGui.SameLine();
-        ImGui.TextDisabled(Cfg.Mode == GatheringMode.Fishing
-            ? $"  →  {DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel).SpotName}"
-            : $"  →  {Mgr.SelectedRoute()?.Name ?? "—"}");
-    }
-
-    private bool ModeRadio(string label, GatheringMode mode)
-    {
-        if (ImGui.RadioButton(label, Cfg.Mode == mode)) { Cfg.Mode = mode; return true; }
-        return false;
-    }
-
-    // Fishing config. Compact: hole picker, wariness timer, preset, and (only
-    // for holes without built-in stands) a collapsed spot recorder.
-    private void DrawFishingPanel()
-    {
-        var hole = DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel);
-
-        ImGui.SetNextItemWidth(220);
-        if (ImGui.BeginCombo("Hole##fhole", hole.Label))
-        {
-            foreach (var h in DiademData.FishingHoles)
-            {
-                if (ImGui.Selectable(h.Label, h.Label == hole.Label))
-                {
-                    Cfg.FishingHoleLabel = h.Label;
-                    Cfg.Save();
-                }
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip($"{h.SpotName}\n{h.TargetFish}\n" +
-                                     $"{h.PointsEach} pts / {h.ScripsEach} scrips each\n" +
-                                     $"{h.Tug}, bites {h.BiteWindow}\nBait: {h.Bait}\n" +
-                                     $"{h.UmbralWeather}: {h.UmbralFish}");
-            }
-            ImGui.EndCombo();
-        }
-        ImGui.TextDisabled($"{hole.SpotName} · {hole.PointsEach} pts · {hole.Bait}");
-
-        ImGui.Spacing();
-        Toggle("Move when fish grow wary", () => Cfg.FishReposition, v => Cfg.FishReposition = v,
-            "Fish stop biting as readily for a fisher who never moves. On a timer, rotate to the next stand point.");
-        if (hole.BuiltInStands is { Count: > 0 } builtIn)
-        {
-            ImGui.SameLine();
-            ImGui.TextDisabled($"({builtIn.Count} built-in spots)");
-        }
-        if (Cfg.FishReposition)
-        {
-            ImGui.SetNextItemWidth(220);
-            int mins = Cfg.FishRepositionMinutes;
-            if (ImGui.SliderInt("Move after (min)##fwary", ref mins, 10, 90)) Cfg.FishRepositionMinutes = mins;
-            if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Observed at about 45 minutes in the Diadem.");
-        }
-
-        ImGui.Spacing();
-        var hasBuiltIn = DiademFishingPresets.HasBuiltIn(hole.Label);
-        if (hasBuiltIn)
-        {
-            Toggle("Use built-in AutoHook preset", () => Cfg.UseBuiltInAutoHookPreset, v => Cfg.UseBuiltInAutoHookPreset = v,
-                $"Feeds the bundled {hole.Label} preset into AutoHook as a temporary preset while fishing\n"
-                + $"and removes it when you stop or leave the Diadem. Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering.");
-        }
-
-        if (hasBuiltIn && Cfg.UseBuiltInAutoHookPreset)
-        {
-            var isFisher  = (Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0) == SkillCaster.FisherJobId;
-            var gathering = isFisher ? ItemHelper.CurrentGatheringStat() : -1;
-            if (isFisher && gathering >= 0)
-            {
-                var ok = gathering >= DiademFishingPresets.SweatfishMinGathering;
-                ImGui.TextColored(ok ? Green : Red,
-                    ok
-                        ? $"Gathering {gathering:N0} / {DiademFishingPresets.SweatfishMinGathering:N0} ✓ (temporary preset)"
-                        : $"Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering (currently {gathering:N0})");
-            }
-            else
-            {
-                ImGui.TextDisabled($"Requires {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering on Fisher (temporary preset)");
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                Toggle("Certify loot at Flotpassant", () => Cfg.EnableCertification, v => Cfg.EnableCertification = v,
+                    "During each reinstance: Auto-submit + Request Inspection before shopping / re-entering.");
+                ImGui.TableSetColumnIndex(1);
+                Toggle("Auto-reinstance", () => Cfg.AutoReinstance, v => Cfg.AutoReinstance = v,
+                    "Leave and re-enter the Diadem via Aurvael when the instance timer hits the limit.");
+                ImGui.EndTable();
             }
         }
-        else
-        {
-            ImGui.SetNextItemWidth(220);
-            var preset = Cfg.AutoHookPreset;
-            if (ImGui.InputText("AutoHook preset##fpreset", ref preset, 128))
-                Cfg.AutoHookPreset = preset;
-            if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(
-                "The AutoHook preset that does the actual fishing.\n\n"
-                + "AutoHook matches this EXACTLY: case-sensitive, and it does not trim.\n"
-                + "If your preset's name has doubled or trailing spaces, rename it in\n"
-                + "AutoHook to something plain rather than trying to reproduce them.");
-        }
+        EndCard();
 
-        // Only show manual spot/shuffle recording for holes that don't ship
-        // with built-in verified stands.
+        // Manual spots only for holes without built-in stands
         if (!hole.HasBuiltInStands)
         {
             ImGui.Spacing();
             var shuffleCount = Cfg.GetShuffleSavedPoints(hole.Label).Count;
             if (ImGui.CollapsingHeader($"Spots & Shuffle ({shuffleCount} recorded)##fspots"))
             {
-                DrawManualFishingSpots(hole);
+                if (BeginCard("##fish_manual"))
+                    DrawManualFishingSpots(hole);
+                EndCard();
             }
         }
+
+        if (!Mgr.IsRunning)
+        {
+            ImGui.Spacing();
+            DrawRouteStartFooter("Start Fishing##startf");
+        }
+    }
+
+    private void DrawFishingLiveCard()
+    {
+        if (BeginCard("##fish_live", HeaderBg, new Vector4(Green.X, Green.Y, Green.Z, 0.45f)))
+        {
+            var rodStatus = Mgr.FishRodStatus;
+            CardHeader("Fishing Session", rodStatus, rodStatus == "AutoHook is driving" ? Green : Amber);
+
+            if (ImGui.BeginTable("##fkpis", 3, ImGuiTableFlags.SizingStretchSame))
+            {
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                ImGui.TextDisabled("Caught This Instance");
+                ImGui.TextUnformatted($"{Mgr.FishCaught:N0}  (~{Mgr.FishCaught * Mgr.FishingHole.PointsEach:N0} pts)");
+
+                ImGui.TableSetColumnIndex(1);
+                ImGui.TextDisabled("Rate");
+                if (Mgr.InstanceElapsed is { TotalMinutes: >= 1 } fe && Mgr.FishCaught > 0)
+                {
+                    var perHr = Mgr.FishCaught / fe.TotalHours;
+                    ImGui.TextUnformatted($"~{perHr:N0}/hr  (~{perHr * Mgr.FishingHole.PointsEach:N0} pts/hr)");
+                }
+                else
+                {
+                    ImGui.TextDisabled("measuring…");
+                }
+
+                ImGui.TableSetColumnIndex(2);
+                ImGui.TextDisabled("Stand Point");
+                var where = Mgr.FishStandIndex == 0 ? "Main spot" : $"Shuffle spot {Mgr.FishStandIndex}";
+                ImGui.TextUnformatted(where);
+
+                ImGui.EndTable();
+            }
+
+            if (Cfg.FishReposition && Mgr.FishUntilShift is { } until && until > TimeSpan.Zero)
+            {
+                ImGui.Spacing();
+                var total = TimeSpan.FromMinutes(Cfg.FishRepositionMinutes);
+                var frac  = total.TotalSeconds > 0 ? 1f - (float)(until.TotalSeconds / total.TotalSeconds) : 0f;
+                DrawBar(frac, Cyan, $"Next wariness shuffle in {(int)until.TotalMinutes}m {until.Seconds:D2}s", 16f);
+            }
+
+            ImGui.Spacing();
+            DrawRunningActionRow(isFishing: true);
+        }
+        EndCard();
+    }
+
+    private void DrawRunningActionRow(bool isFishing)
+    {
+        if (ImGui.BeginTable("##runbtns", 4, ImGuiTableFlags.SizingStretchSame))
+        {
+            ImGui.TableNextRow();
+            ImGui.TableSetColumnIndex(0);
+            if (Mgr.IsPaused) { if (AccentButton("Resume##res", GoBtn, new Vector2(-1, 0)))   Mgr.Resume(); }
+            else              { if (AccentButton("Pause##pau",  WarnBtn, new Vector2(-1, 0))) Mgr.Pause();  }
+
+            ImGui.TableSetColumnIndex(1);
+            if (AccentButton(isFishing ? "Re-approach##skip" : "Skip Node##skip", ActionBtn, new Vector2(-1, 0)))
+                Mgr.SkipCurrentNode();
+
+            ImGui.TableSetColumnIndex(2);
+            if (AccentButton("Reinstance##fri", WarnBtn, new Vector2(-1, 0)))
+                Mgr.TriggerReinstance();
+
+            ImGui.TableSetColumnIndex(3);
+            if (AccentButton("Stop##stop", StopBtn, new Vector2(-1, 0)))
+                Mgr.Stop();
+
+            ImGui.EndTable();
+        }
+    }
+
+    private void DrawScoreCard(uint jobId)
+    {
+        var score = Mgr.GatherScore(jobId);
+        if (BeginCard($"##score_{jobId}"))
+        {
+            var jobName = GatherJobName(jobId);
+            if (score >= 0)
+            {
+                var capped = Cfg.EnableScoreCap && score >= Cfg.MaxAccumulatedScore;
+                var frac   = Cfg.MaxAccumulatedScore > 0 ? (float)score / Cfg.MaxAccumulatedScore : 0f;
+                CardHeader($"{jobName} Firmament Score",
+                    $"{score:N0} / {Cfg.MaxAccumulatedScore:N0}{(capped ? " (Capped)" : $" ({Math.Min(100, (int)(frac * 100))}%)")}",
+                    capped ? Amber : Green);
+                DrawBar(frac, capped ? Amber : Accent, "", 8f);
+            }
+            else
+            {
+                CardHeader($"{jobName} Firmament Score", "Not read yet", Gray);
+                ImGui.TextDisabled("Score updates automatically after your next Flotpassant certification.");
+            }
+        }
+        EndCard();
+    }
+
+    private bool CanStartCurrentRoute(out string? blockReason)
+    {
+        blockReason = null;
+        if (Cft.IsRunning)
+        {
+            blockReason = "Stop the Crafting/Shop loop before starting.";
+            return false;
+        }
+        if (!Mgr.NavmeshAvailable)
+        {
+            blockReason = "vnavmesh not connected.";
+            return false;
+        }
+
+        if (Cfg.Mode == GatheringMode.Fishing)
+        {
+            var hole       = DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel);
+            var useBuiltIn = Cfg.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(hole.Label);
+            var hasPreset  = useBuiltIn || !string.IsNullOrWhiteSpace(Cfg.AutoHookPreset);
+            var curJob     = Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0;
+            var isFisher   = curJob == SkillCaster.FisherJobId;
+            var gathering  = useBuiltIn && isFisher ? ItemHelper.CurrentGatheringStat() : -1;
+            var lowGather  = useBuiltIn && isFisher && gathering >= 0 && gathering < DiademFishingPresets.SweatfishMinGathering;
+
+            if (!Mgr.AutoHookAvailable) { blockReason = "AutoHook not loaded — it does the fishing."; return false; }
+            if (lowGather)              { blockReason = $"Need {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering for built-in Sweatfish (have {gathering:N0})."; return false; }
+            if (!hasPreset)             { blockReason = "Set the AutoHook preset name first."; return false; }
+            return true;
+        }
+
+        var route = Mgr.SelectedRoute();
+        if (route == null || !route.IsReady(Cfg))
+        {
+            blockReason = "Selected route is not ready.";
+            return false;
+        }
+        return true;
+    }
+
+    private void DrawRouteStartFooter(string buttonLabel)
+    {
+        var canStart = CanStartCurrentRoute(out var reason);
+        if (!canStart) ImGui.BeginDisabled();
+        if (AccentButton(buttonLabel, GoBtn, new Vector2(-1, 34))) Mgr.Start();
+        if (!canStart) ImGui.EndDisabled();
+
+        if (reason != null)
+        {
+            ImGui.TextColored(Red, reason);
+            return;
+        }
+
+        var curJob  = Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0;
+        var wantJob = ExpectedJobForMode(Cfg.Mode);
+        if (curJob != 0 && wantJob != 0 && curJob != wantJob)
+            ImGui.TextColored(Amber, $"Heads up: switch to {GatherJobName(wantJob)} before starting.");
     }
 
     private void DrawManualFishingSpots(DiademData.FishingHole hole)
@@ -298,11 +986,7 @@ public sealed class MainWindow : Window
         if (recordedSpot != null)
         {
             ImGui.SameLine();
-            if (ImGui.Button("Clear##frecclr"))
-            {
-                Cfg.ClearFishingSpot(hole.Label);
-                Cfg.Save();
-            }
+            if (ImGui.Button("Clear##frecclr")) { Cfg.ClearFishingSpot(hole.Label); Cfg.Save(); }
             var facing = recordedSpot.Heading is { } rh
                 ? $" · facing {SavedVector3.CompassLabel(rh)}{(recordedSpot.HeadingVerified ? " ✓" : "")}"
                 : " · auto-face";
@@ -322,9 +1006,6 @@ public sealed class MainWindow : Window
         DrawShuffleSpots(hole);
     }
 
-    // Recorded places along the island that also fish this hole. The wariness
-    // shuffle rotates through them; a short hop around the main spot proved not
-    // to reset the fish, so without these the bot stays put rather than fake it.
     private void DrawShuffleSpots(DiademData.FishingHole hole)
     {
         var points = Cfg.GetShuffleSavedPoints(hole.Label);
@@ -349,16 +1030,11 @@ public sealed class MainWindow : Window
             }
         }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(
-            "Stand somewhere further down the island where you can still cast into\n"
-            + "this hole (ideally facing the water or mid-cast), and press this.\n"
-            + "Existing spots without a saved heading automatically solve and learn\n"
-            + "the water direction on arrival.\n"
+            "Stand further down the island where you can still cast into this hole and press this.\n"
             + "The bot rotates: main spot → spot 1 → spot 2 → … → main spot.");
 
         ImGui.SameLine();
-        ImGui.TextDisabled(points.Count == 0
-            ? "none recorded — won't move"
-            : $"{points.Count} recorded");
+        ImGui.TextDisabled(points.Count == 0 ? "none recorded — won't move" : $"{points.Count} recorded");
 
         var me2 = Plugin.ObjectTable.LocalPlayer?.Position;
         int? remove = null;
@@ -371,9 +1047,7 @@ public sealed class MainWindow : Window
             var facing = p.Heading is { } ph
                 ? $" · {SavedVector3.CompassLabel(ph)}{(p.HeadingVerified ? " ✓" : "")}"
                 : " · auto-face";
-            var dist = me2 is { } m
-                ? $" · {System.Numerics.Vector3.Distance(m, p.ToVector3()):F0}y from you"
-                : "";
+            var dist = me2 is { } m ? $" · {Vector3.Distance(m, p.ToVector3()):F0}y from you" : "";
             ImGui.TextDisabled($"spot {i + 1}: <{p.X:F1}, {p.Y:F1}, {p.Z:F1}>{facing}{dist}");
         }
 
@@ -384,170 +1058,41 @@ public sealed class MainWindow : Window
         }
     }
 
-    private void DrawAdvanced()
+    // ═══════════════════════════ Crafting Page ═══════════════════════════════
+
+    private void DrawCraftingPage()
     {
+        if (BeginCard("##craft_status"))
+        {
+            CardHeader("Kupo of Fortune Progress",
+                $"{Cft.TurnInsTotal} total turn-ins", Gray);
+
+            var frac = Cfg.KupoEveryTurnIns > 0
+                ? (float)Cft.TurnInsSinceKupo / Cfg.KupoEveryTurnIns
+                : 0f;
+            DrawBar(frac, Accent, $"{Cft.TurnInsSinceKupo} / {Cfg.KupoEveryTurnIns} turn-ins to Lizbeth", 18f);
+
+            if (Cft.IsRunning)
+            {
+                ImGui.Spacing();
+                ImGui.TextColored(Green, $"Active: {Cft.StatusLabel}");
+                ImGui.SameLine();
+                ImGui.TextDisabled($"· {Cft.CurrentGoalName}");
+            }
+        }
+        EndCard();
+
         ImGui.Spacing();
 
-        int radius = Cfg.NodeSearchRadius;
-        if (ImGui.SliderInt("Node search radius (y)##nsr", ref radius, 5, 60)) Cfg.NodeSearchRadius = radius;
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(
-            "How far from a recorded waypoint to look for the real node "
-            + "(a node can spawn at one of a few spots near the recorded position).");
-
-        int gp = Cfg.BountifulMinGp;
-        if (ImGui.SliderInt("Bountiful GP##gp", ref gp, 100, 1000)) Cfg.BountifulMinGp = gp;
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(
-            "Cast Bountiful only above this GP — banks the rest for the burst nodes.");
-
-        if (Cfg.AutoReinstance)
+        if (BeginCard("##craft_queue"))
         {
-            int mins = Cfg.ReinstanceMinutes;
-            if (ImGui.SliderInt("Reinstance After (min)##remins", ref mins, 30, 175)) Cfg.ReinstanceMinutes = mins;
-            if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Diadem cap is 3h — 150 min leaves margin.");
+            CardHeader("Collectable Queue", "Top-to-bottom priority");
+            DrawCraftGoals(Cft);
         }
-    }
-
-    private void DrawRunningPanel()
-    {
-        var fishing = Mgr.IsFishing;
-        StatusBadge(Mgr.IsPaused ? "PAUSED" : "RUNNING",
-                    Mgr.IsPaused ? Amber : Green,
-                    fishing ? Mgr.FishingHole.SpotName : $"{Mgr.SelectedRoute()?.Name}");
+        EndCard();
 
         ImGui.Spacing();
-        ImGui.TextColored(Gray, "Now");
-        ImGui.SameLine(90);
-        ImGui.TextUnformatted(Mgr.PlaybackInfo);
-
-        if (fishing)
-        {
-            ImGui.TextColored(Gray, "Rod");
-            ImGui.SameLine(90);
-            var rodStatus = Mgr.FishRodStatus;
-            ImGui.TextColored(rodStatus == "AutoHook is driving" ? Green : Amber, rodStatus);
-
-            // The wariness shuffle: which spot we're on, and when we next move.
-            ImGui.TextColored(Gray, "Spot");
-            ImGui.SameLine(90);
-            var until = Mgr.FishUntilShift;
-            var where = Mgr.FishStandIndex == 0 ? "main spot" : $"shuffle spot {Mgr.FishStandIndex}";
-            if (until is { } u && u > TimeSpan.Zero)
-                ImGui.TextUnformatted($"{where} · moving in {(int)u.TotalMinutes}m{u.Seconds:D2}s");
-            else
-                ImGui.TextUnformatted(where);
-        }
-
-        if (Mgr.CurrentState == BotState.FlyingToNode && !Mgr.NavReady)
-        {
-            var prog = Mgr.NavBuildProgress;
-            ImGui.TextColored(Amber, prog >= 0
-                ? $"Waiting for navmesh build… {prog * 100f:F0}%"
-                : "Waiting for navmesh — is vnavmesh loaded?");
-        }
-
-        ImGui.TextColored(Gray, "Instance");
-        ImGui.SameLine(90);
-        DrawInstanceTimer();
-    }
-
-    // Inline timer (no leading label — caller places it).
-    private void DrawInstanceTimer()
-    {
-        var elapsed = Mgr.InstanceElapsed;
-        if (elapsed.HasValue)
-        {
-            var limit = TimeSpan.FromMinutes(Cfg.ReinstanceMinutes);
-            var e     = elapsed.Value;
-            var color = e >= limit ? Red : (e >= limit - TimeSpan.FromMinutes(15) ? Amber : Green);
-            ImGui.TextColored(color,
-                $"{(int)e.TotalHours:D1}:{e.Minutes:D2}:{e.Seconds:D2} / {(int)limit.TotalHours:D1}:{limit.Minutes:D2}:00" +
-                (Cfg.AutoReinstance ? "  (auto)" : ""));
-        }
-        else
-        {
-            ImGui.TextDisabled("— (enter the Diadem to start)");
-        }
-    }
-
-    private void DrawRunControls()
-    {
-        ImGui.Separator();
-        ImGui.Spacing();
-        var half = new Vector2(ImGui.GetContentRegionAvail().X * 0.5f - 4, 0);
-
-        if (Mgr.IsPaused) { if (AccentButton("Resume##res", GoBtn, half))   Mgr.Resume(); }
-        else              { if (AccentButton("Pause##pau",  WarnBtn, half)) Mgr.Pause();  }
-        ImGui.SameLine();
-        // One hole is the whole fishing run, so there is nothing to skip to —
-        // the useful action is to go stand in it again.
-        if (AccentButton(Mgr.IsFishing ? "Re-approach##skip" : "Skip Node##skip", ActionBtn, half))
-            Mgr.SkipCurrentNode();
-
-        if (AccentButton("Force Reinstance##fri", WarnBtn, new Vector2(-1, 0))) Mgr.TriggerReinstance();
-        if (AccentButton("Stop##stop", StopBtn, new Vector2(-1, 0)))          Mgr.Stop();
-    }
-
-    private void DrawStartButton()
-    {
-        if (Cfg.Mode == GatheringMode.Fishing)
-        {
-            var hole       = DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel);
-            var useBuiltIn = Cfg.UseBuiltInAutoHookPreset && DiademFishingPresets.HasBuiltIn(hole.Label);
-            var hasPreset  = useBuiltIn || !string.IsNullOrWhiteSpace(Cfg.AutoHookPreset);
-            var isFisher   = (Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId ?? 0) == SkillCaster.FisherJobId;
-            var gathering  = useBuiltIn && isFisher ? ItemHelper.CurrentGatheringStat() : -1;
-            var lowGather  = useBuiltIn && isFisher && gathering >= 0 && gathering < DiademFishingPresets.SweatfishMinGathering;
-            var canFish    = Mgr.NavmeshAvailable && Mgr.AutoHookAvailable && hasPreset && !lowGather;
-
-            if (!canFish) ImGui.BeginDisabled();
-            if (AccentButton("Start Fishing##start", GoBtn, new Vector2(-1, 34))) Mgr.Start();
-            if (!canFish) ImGui.EndDisabled();
-
-            if (!Mgr.NavmeshAvailable)       ImGui.TextColored(Red,   "vnavmesh not connected.");
-            else if (!Mgr.AutoHookAvailable) ImGui.TextColored(Red,   "AutoHook not loaded — it does the fishing.");
-            else if (lowGather)              ImGui.TextColored(Red,   $"Need {DiademFishingPresets.SweatfishMinGathering:N0}+ Gathering for built-in Sweatfish (have {gathering:N0}).");
-            else if (!hasPreset)             ImGui.TextColored(Amber, "Set the AutoHook preset name first.");
-            return;
-        }
-
-        var route = Mgr.SelectedRoute();
-        bool canStart = route != null && route.IsReady(Cfg) && Mgr.NavmeshAvailable;
-
-        if (!canStart) ImGui.BeginDisabled();
-        if (AccentButton("Start Gathering##start", GoBtn, new Vector2(-1, 34))) Mgr.Start();
-        if (!canStart) ImGui.EndDisabled();
-
-        if (!Mgr.NavmeshAvailable) ImGui.TextColored(Red, "vnavmesh not connected.");
-        else if (route != null && !route.IsReady(Cfg)) ImGui.TextColored(Amber, "Record all nodes first.");
-    }
-
-    // ═══════════════════════════ Crafting tab ══════════════════════════════════
-
-    private void DrawCraftingTab()
-    {
-        var cm = _plugin.CraftingManager;
-        ImGui.Spacing();
-
-        // Status card
-        if (cm.IsRunning) StatusBadge("RUNNING", Green, $"{cm.CurrentState}");
-        else              StatusBadge("STOPPED", Gray, "");
-
-        ImGui.TextColored(Gray, "Goal");
-        ImGui.SameLine(90); ImGui.TextUnformatted(cm.CurrentGoalName);
-
-        ImGui.TextColored(Gray, "Turn-ins");
-        ImGui.SameLine(90); ImGui.TextUnformatted($"{cm.TurnInsTotal} total · {cm.TurnInsSinceKupo}/{Cfg.KupoEveryTurnIns} to kupo");
-
-        Section("Collectables");
-        DrawCraftGoals(cm);
-
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Spacing();
-        DrawCraftControls(cm);
+        DrawCraftControls(Cft);
     }
 
     private void DrawCraftGoals(CraftingManager cm)
@@ -559,10 +1104,12 @@ public sealed class MainWindow : Window
             ImGui.TableSetupColumn("Collectable", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("Batch",       ImGuiTableColumnFlags.WidthFixed, 60);
             ImGui.TableSetupColumn("Have",        ImGuiTableColumnFlags.WidthFixed, 46);
-            ImGui.TableSetupColumn("",            ImGuiTableColumnFlags.WidthFixed, 26);
+            ImGui.TableSetupColumn("",            ImGuiTableColumnFlags.WidthFixed, 66);
             ImGui.TableHeadersRow();
 
             int removeAt = -1;
+            int moveUp   = -1;
+            int moveDown = -1;
             var artisanal = ItemHelper.ArtisanalCollectables();
             for (int i = 0; i < Cfg.CraftGoals.Count; i++)
             {
@@ -604,48 +1151,33 @@ public sealed class MainWindow : Window
                 }
 
                 ImGui.TableSetColumnIndex(4);
-                CenterNext(SmallButtonWidth("—"));
+                if (i == 0) ImGui.BeginDisabled();
+                if (ImGui.SmallButton($"↑##cup{i}")) moveUp = i;
+                if (i == 0) ImGui.EndDisabled();
+                ImGui.SameLine(0, 2);
+                if (i == Cfg.CraftGoals.Count - 1) ImGui.BeginDisabled();
+                if (ImGui.SmallButton($"↓##cdn{i}")) moveDown = i;
+                if (i == Cfg.CraftGoals.Count - 1) ImGui.EndDisabled();
+                ImGui.SameLine(0, 2);
                 if (ImGui.SmallButton($"—##cdel{i}")) removeAt = i;
             }
             ImGui.EndTable();
             if (removeAt >= 0) { Cfg.CraftGoals.RemoveAt(removeAt); Cfg.Save(); }
+            else if (moveUp > 0) { Swap(Cfg.CraftGoals, moveUp, moveUp - 1); Cfg.Save(); }
+            else if (moveDown >= 0 && moveDown + 1 < Cfg.CraftGoals.Count) { Swap(Cfg.CraftGoals, moveDown, moveDown + 1); Cfg.Save(); }
         }
 
         ImGui.Spacing();
         if (AccentButton("+ Add##addcraft", ActionBtn, new Vector2(90, 0)))
         { Cfg.CraftGoals.Add(new Configuration.CraftGoal()); Cfg.Save(); }
         ImGui.SameLine();
-        if (AccentButton("Add All Classes##addall", ActionBtn, new Vector2(150, 0)))
+        if (AccentButton("Add All Classes##addall", ActionBtn, new Vector2(140, 0)))
         {
             foreach (var (aName, _) in ItemHelper.ArtisanalCollectables())
                 if (!Cfg.CraftGoals.Any(g => g.ItemName == aName))
                     Cfg.CraftGoals.Add(new Configuration.CraftGoal { ItemName = aName });
             Cfg.Save();
         }
-    }
-
-    private void DrawCraftSettings()
-    {
-        ImGui.Spacing();
-        int kEvery = Cfg.KupoEveryTurnIns;
-        if (ImGui.SliderInt("Kupo after N turn-ins##kupon", ref kEvery, 5, 50)) Cfg.KupoEveryTurnIns = kEvery;
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-
-        int kFloor = Cfg.KupoVoucherFloor;
-        if (ImGui.SliderInt("Keep N vouchers##kupofloor", ref kFloor, 0, 9)) Cfg.KupoVoucherFloor = kFloor;
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Stop playing kupo cards once this many vouchers remain (0 = spend all).");
-
-        Toggle("Stop at a class score cap", () => Cfg.EnableScoreCap, v => Cfg.EnableScoreCap = v,
-            "Skip turn-ins for a class once its accumulated score reaches the cap below. "
-            + "Turn this off to keep handing in regardless.");
-
-        if (!Cfg.EnableScoreCap) return;
-
-        int max = Cfg.MaxAccumulatedScore;
-        if (ImGui.SliderInt("Stop at class score##maxscore", ref max, 100_000, 1_000_000)) Cfg.MaxAccumulatedScore = max;
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Retire a class once its accumulated score reaches this (cap 500,000).");
     }
 
     private void DrawCraftControls(CraftingManager cm)
@@ -657,283 +1189,422 @@ public sealed class MainWindow : Window
                 cm.ContinueFromKupo();
 
             if (AccentButton("Stop Crafting##craftstop", StopBtn, new Vector2(-1, 34))) cm.Stop();
+            return;
+        }
+
+        var routeBusy = Mgr.IsRunning;
+        var canCraft  = !routeBusy && cm.ArtisanAvailable && cm.NavmeshAvailable;
+        var canKupo   = !routeBusy && cm.NavmeshAvailable;
+
+        var avail = ImGui.GetContentRegionAvail().X;
+        var kupoW = 150f;
+        var mainW = MathF.Max(120f, avail - kupoW - 8f);
+
+        if (!canCraft) ImGui.BeginDisabled();
+        if (AccentButton("Start Crafting##craftstart", GoBtn, new Vector2(mainW, 34))) cm.Start();
+        if (!canCraft) ImGui.EndDisabled();
+
+        ImGui.SameLine();
+
+        if (!canKupo) ImGui.BeginDisabled();
+        if (AccentButton("Play Kupo Now##kuponow", ActionBtn, new Vector2(kupoW, 34))) cm.ForceKupo();
+        if (!canKupo) ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Walk to Lizbeth and play kupo cards once, then stop.");
+
+        if (routeBusy)                 ImGui.TextColored(Amber, "Stop the Route/Fishing loop first.");
+        else if (!cm.NavmeshAvailable) ImGui.TextColored(Red,   "vnavmesh not connected.");
+        else if (!cm.ArtisanAvailable) ImGui.TextColored(Red,   "Artisan not connected.");
+    }
+
+    // ═════════════════════════════ Shop Page ═════════════════════════════════
+
+    private void DrawShopPage()
+    {
+        if (BeginCard("##shop_scrip"))
+        {
+            var scrips     = ItemHelper.ScripCount();
+            var finiteCost = Cfg.PurchaseGoals
+                .Where(g => g.Enabled && !g.KeepBuying && g.Target > 0 && !string.IsNullOrWhiteSpace(g.ItemName))
+                .Sum(g => (long)g.Target * ShopCatalog.PriceOf(g.ItemName));
+
+            CardHeader("Skybuilders' Scrips",
+                finiteCost > 0 ? $"{finiteCost:N0} needed for finite goals" : "No finite goals remaining",
+                Gray);
+
+            var frac    = scrips >= 0 ? scrips / 10_000f : 0f;
+            var barCol  = scrips >= Cfg.ScripDumpAt ? Red : Green;
+            var overlay = scrips >= 0 ? $"{scrips:N0} / 10,000" : "—";
+            var barPos  = ImGui.GetCursorScreenPos();
+            var barW    = ImGui.GetContentRegionAvail().X;
+            DrawBar(frac, barCol, overlay, 18f);
+
+            // Draw threshold marker tick on the scrip bar
+            if (Cfg.EnableShopping)
+            {
+                var tickX = barPos.X + barW * Math.Clamp(Cfg.ScripDumpAt / 10_000f, 0f, 1f);
+                ImGui.GetWindowDrawList().AddLine(
+                    new Vector2(tickX, barPos.Y),
+                    new Vector2(tickX, barPos.Y + 18f),
+                    ImGui.ColorConvertFloat4ToU32(Amber), 2f);
+            }
+
+            ImGui.Spacing();
+            Toggle("Auto-spend scrips at Enie", () => Cfg.EnableShopping, v => Cfg.EnableShopping = v,
+                "After gathering turn-ins and crafting turn-ins, buy the goals below at Enie.");
+
+            if (Cfg.EnableShopping)
+            {
+                ImGui.SameLine(0, 16);
+                ImGui.SetNextItemWidth(190);
+                int dump = Cfg.ScripDumpAt;
+                if (ImGui.SliderInt("Spend at##dumpat", ref dump, 5000, 9800))
+                    Cfg.ScripDumpAt = (dump / 100) * 100;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(
+                    "Only walk to Enie once scrips reach this. Applies to both crafting and certification turn-ins.");
+            }
+        }
+        EndCard();
+
+        ImGui.Spacing();
+
+        if (BeginCard("##shop_goals"))
+        {
+            CardHeader("Purchase Goals", "Top-to-bottom priority · sink runs last");
+
+            if (ImGui.BeginTable("##goals", 5,
+                ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
+            {
+                ImGui.TableSetupColumn("On",          ImGuiTableColumnFlags.WidthFixed, 28);
+                ImGui.TableSetupColumn("Item",        ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("To Buy",      ImGuiTableColumnFlags.WidthFixed, 64);
+                ImGui.TableSetupColumn("Keep Buying", ImGuiTableColumnFlags.WidthFixed, 80);
+                ImGui.TableSetupColumn("",            ImGuiTableColumnFlags.WidthFixed, 66);
+                ImGui.TableHeadersRow();
+
+                int removeAt = -1;
+                int moveUp   = -1;
+                int moveDown = -1;
+                for (int i = 0; i < Cfg.PurchaseGoals.Count; i++)
+                {
+                    var g = Cfg.PurchaseGoals[i];
+                    ImGui.TableNextRow();
+
+                    ImGui.TableSetColumnIndex(0);
+                    CenterNext(CheckboxWidth);
+                    bool on = g.Enabled;
+                    if (ImGui.Checkbox($"##on{i}", ref on)) { g.Enabled = on; Cfg.Save(); }
+
+                    ImGui.TableSetColumnIndex(1);
+                    ImGui.SetNextItemWidth(-1);
+                    var itemPreview = string.IsNullOrWhiteSpace(g.ItemName) ? "(pick an item)" : g.ItemName;
+                    if (ImGui.BeginCombo($"##name{i}", itemPreview))
+                    {
+                        if (ImGui.IsWindowAppearing())
+                        {
+                            _shopFilter = "";
+                            ImGui.SetKeyboardFocusHere();
+                        }
+                        ImGui.SetNextItemWidth(-1);
+                        ImGui.InputTextWithHint($"##sfilt{i}", "Filter items…", ref _shopFilter, 64);
+                        ImGui.Separator();
+
+                        var hasFilter = !string.IsNullOrWhiteSpace(_shopFilter);
+                        for (int shop = 0; shop < Configuration.ShopNames.Length; shop++)
+                        {
+                            var matches = ShopCatalog.ForShop(shop)
+                                .Where(e => !hasFilter || e.Name.Contains(_shopFilter, StringComparison.OrdinalIgnoreCase))
+                                .ToList();
+                            if (matches.Count == 0) continue;
+
+                            ImGui.TextDisabled($"------ {Configuration.ShopNames[shop]} ------");
+                            foreach (var e in matches)
+                                if (ImGui.Selectable($"{e.Name}  ({e.Price:N0})##{e.Shop}_{e.Name}", e.Name == g.ItemName))
+                                { g.ItemName = e.Name; g.Shop = e.Shop; Cfg.Save(); }
+                        }
+                        ImGui.EndCombo();
+                    }
+                    if (!string.IsNullOrWhiteSpace(g.ItemName) && ImGui.IsItemHovered())
+                    {
+                        var price    = ShopCatalog.PriceOf(g.ItemName);
+                        var bulk     = ShopCatalog.IsBulk(g.ItemName);
+                        var shopName = g.Shop >= 0 && g.Shop < Configuration.ShopNames.Length
+                            ? Configuration.ShopNames[g.Shop] : "?";
+                        ImGui.SetTooltip($"{shopName}  ·  "
+                            + (price > 0 ? $"{price:N0} scrips each" : "price not recorded yet")
+                            + (bulk ? "  ·  buy in bulk" : "  ·  one at a time"));
+                    }
+
+                    ImGui.TableSetColumnIndex(2);
+                    if (g.KeepBuying)
+                    {
+                        ImGui.TextColored(Green, "always");
+                        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Buying forever — the count is ignored.");
+                    }
+                    else
+                    {
+                        ImGui.SetNextItemWidth(-1);
+                        int tgt = g.Target;
+                        if (ImGui.InputInt($"##tgt{i}", ref tgt, 0)) g.Target = Math.Max(0, tgt);
+                        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                        if (ImGui.IsItemHovered())
+                            ImGui.SetTooltip(g.Target > 0 ? $"{g.Target} left to buy — counts down as it buys."
+                                                          : "Done. Set a number to buy more.");
+                    }
+
+                    ImGui.TableSetColumnIndex(3);
+                    CenterNext(CheckboxWidth);
+                    bool keep = g.KeepBuying;
+                    if (ImGui.Checkbox($"##keep{i}", ref keep))
+                    {
+                        g.KeepBuying = keep;
+                        if (keep)
+                            foreach (var other in Cfg.PurchaseGoals)
+                                if (!ReferenceEquals(other, g)) other.KeepBuying = false;
+                        Cfg.Save();
+                    }
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip("Keep buying this forever (ignores the count) so leftover scrips never cap.\n"
+                                       + "Only one item can be the sink — setting it here clears the others.");
+
+                    ImGui.TableSetColumnIndex(4);
+                    if (i == 0) ImGui.BeginDisabled();
+                    if (ImGui.SmallButton($"↑##sup{i}")) moveUp = i;
+                    if (i == 0) ImGui.EndDisabled();
+                    ImGui.SameLine(0, 2);
+                    if (i == Cfg.PurchaseGoals.Count - 1) ImGui.BeginDisabled();
+                    if (ImGui.SmallButton($"↓##sdn{i}")) moveDown = i;
+                    if (i == Cfg.PurchaseGoals.Count - 1) ImGui.EndDisabled();
+                    ImGui.SameLine(0, 2);
+                    if (ImGui.SmallButton($"—##del{i}")) removeAt = i;
+                }
+                ImGui.EndTable();
+                if (removeAt >= 0) { Cfg.PurchaseGoals.RemoveAt(removeAt); Cfg.Save(); }
+                else if (moveUp > 0) { Swap(Cfg.PurchaseGoals, moveUp, moveUp - 1); Cfg.Save(); }
+                else if (moveDown >= 0 && moveDown + 1 < Cfg.PurchaseGoals.Count) { Swap(Cfg.PurchaseGoals, moveDown, moveDown + 1); Cfg.Save(); }
+            }
+
+            ImGui.Spacing();
+            if (AccentButton("+ Add Goal##addgoal", ActionBtn, new Vector2(120, 0)))
+            { Cfg.PurchaseGoals.Add(new Configuration.PurchaseGoal()); Cfg.Save(); }
+        }
+        EndCard();
+
+        ImGui.Spacing();
+        if (Cft.IsRunning && Cft.CurrentState == CraftState.Shopping)
+        {
+            if (AccentButton("Stop Shopping##shopstop", StopBtn, new Vector2(-1, 34))) Cft.Stop();
         }
         else
         {
-            bool can = cm.ArtisanAvailable;
-            if (!can) ImGui.BeginDisabled();
-            if (AccentButton("Start Crafting##craftstart", GoBtn, new Vector2(-1, 34))) cm.Start();
-            if (!can) ImGui.EndDisabled();
-            if (!can) ImGui.TextColored(Red, "Artisan not connected.");
-
-            if (AccentButton("Play Kupo Now##kuponow", ActionBtn, new Vector2(-1, 0))) cm.ForceKupo();
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Walk to Lizbeth and play kupo cards once, then stop.");
+            var inFirmament = Plugin.ClientState.TerritoryType == DiademData.FirmamentTerritoryId;
+            var canShop     = inFirmament && !Mgr.IsRunning && !Cft.IsRunning
+                           && Cft.NavmeshAvailable && ShopGoals.AnyPending(Cfg);
+            if (!canShop) ImGui.BeginDisabled();
+            if (AccentButton("Spend Scrips Now (Enie)##shopnow", GoBtn, new Vector2(-1, 34))) Cft.ForceShop();
+            if (!canShop) ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(inFirmament
+                    ? "Walk to Enie and spend scrips on your enabled goals right now, then stop."
+                    : "Go to the Firmament to spend scrips at Enie.");
         }
     }
 
-    // ═══════════════════════════ Settings tab ══════════════════════════════════
-    // Everything tunable in one place, split by what it affects.
+    // ═══════════════════════════ Settings Page ═══════════════════════════════
 
-    private void DrawSettingsTab()
+    private void DrawSettingsPage()
     {
-        ImGui.Spacing();
-
-        if (ImGui.CollapsingHeader("Routes##setroutes", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.BeginTable("##set_grid", 2, ImGuiTableFlags.SizingStretchSame))
         {
-            DrawAdvanced();
-            ImGui.Spacing();
-        }
-
-        if (ImGui.CollapsingHeader("Crafting##setcraft", ImGuiTreeNodeFlags.DefaultOpen))
-        {
-            DrawCraftSettings();
-            ImGui.Spacing();
-        }
-
-        if (ImGui.CollapsingHeader("Repair##setrepair", ImGuiTreeNodeFlags.DefaultOpen))
-        {
-            DrawRepairSettings();
-            ImGui.Spacing();
-        }
-
-        if (ImGui.CollapsingHeader("Troubleshooting##setdiag"))
-        {
-            ImGui.Spacing();
-            DrawDiagnostics();
-        }
-    }
-
-    // One-click report to attach to a bug report — Dalamud's own log interleaves
-    // every plugin, which is too noisy to send.
-    private void DrawDiagnostics()
-    {
-        if (!DiagnosticsReport.DebugCaptured)
-        {
-            var lvl = DiagnosticsReport.LogLevelName(DiagnosticsReport.DalamudLogLevel());
-            ImGui.TextColored(Amber, $"Dalamud log level is {lvl} — set to Debug for full detail.");
-            ImGui.Spacing();
-        }
-
-        if (AccentButton("Save Log Report##savelog", ActionBtn, new Vector2(165, 0)))
-        {
-            try
+            ImGui.TableNextRow();
+            ImGui.TableSetColumnIndex(0);
+            if (BeginCard("##set_routes"))
             {
-                _lastReportPath = DiagnosticsReport.Write(_plugin);
-                ImGui.SetClipboardText(_lastReportPath);
-                Plugin.ChatGui.Print($"[DiademGatherer] Report saved to {_lastReportPath} (path copied).");
-            }
-            catch (Exception ex)
-            {
-                _lastReportPath = null;
-                Plugin.ChatGui.PrintError($"[DiademGatherer] Couldn't write the report: {ex.Message}");
-            }
-        }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Saves this plugin's recent log lines and settings (no account details)\n"
-                           + "next to the plugin config and copies the path to your clipboard.");
+                CardHeader("Routes & Timing");
 
-        ImGui.SameLine();
-        if (AccentButton("Dump Score Windows##dumpscore", ActionBtn, new Vector2(165, 0)))
-        {
-            try
-            {
-                var text = GameUiHelper.DumpAddon("HWDSupply")
-                         + "\n" + GameUiHelper.DumpAddon("HWDGathereInspect");
-                var path = Path.Combine(Plugin.PluginInterface.GetPluginConfigDirectory(), "score-dump.txt");
-                File.AppendAllText(path, $"--- {DateTime.Now:HH:mm:ss} ---\n{text}\n");
-                ImGui.SetClipboardText(path);
-                Plugin.ChatGui.Print($"[DiademGatherer] Dumped to {path} (path copied).");
-            }
-            catch (Exception ex)
-            {
-                Plugin.ChatGui.PrintError($"[DiademGatherer] Dump failed: {ex.Message}");
-            }
-        }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("With Potkin's turn-in or Flotpassant's appraisal window open,\n"
-                           + "appends all AtkValues and visible text to score-dump.txt.");
-
-        if (_lastReportPath == null) return;
-
-        ImGui.Spacing();
-        if (AccentButton("Open Report Folder##openlog", ActionBtn, new Vector2(165, 0)))
-        {
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName        = Path.GetDirectoryName(_lastReportPath)!,
-                    UseShellExecute = true,
-                });
-            }
-            catch (Exception ex)
-            {
-                Plugin.ChatGui.PrintError($"[DiademGatherer] Couldn't open the folder: {ex.Message}");
-            }
-        }
-
-        ImGui.TextColored(Green, "Saved — path copied to clipboard.");
-    }
-
-    private string? _lastReportPath;
-
-    private void DrawRepairSettings()
-    {
-        Toggle("Repair gear between instances", () => Cfg.EnableRepair, v => Cfg.EnableRepair = v,
-            "On the way back into the Diadem, repair with dark matter if any equipped piece is worn.");
-
-        if (!Cfg.EnableRepair) return;
-
-        ImGui.SetNextItemWidth(220);
-        int pct = Cfg.RepairThreshold;
-        if (ImGui.SliderInt("Repair below (%)##repairpct", ref pct, 10, 99)) Cfg.RepairThreshold = pct;
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(
-            "Repair when the most worn equipped item drops below this. Gear breaks at 0%, "
-            + "and loses its stat bonus at 0% — 50% is a safe margin.");
-
-        var worst = ItemHelper.LowestEquippedCondition();
-        ImGui.TextColored(Gray, "Condition");
-        ImGui.SameLine(110);
-        if (worst >= 0) ImGui.TextColored(worst < Cfg.RepairThreshold ? Red : Green, $"{worst}%");
-        else            ImGui.TextDisabled("—");
-    }
-
-    // ═════════════════════════════ Shop tab ════════════════════════════════════
-
-    private void DrawShopTab()
-    {
-        ImGui.Spacing();
-
-        // Scrip balance lives here, with the setting that spends it.
-        var scrips = ItemHelper.ScripCount();
-        ImGui.TextColored(Gray, "Scrips");
-        ImGui.SameLine(90);
-        if (scrips >= 0) ImGui.TextColored(scrips >= Cfg.ScripDumpAt ? Red : Green, $"{scrips:N0} / 10,000");
-        else             ImGui.TextDisabled("—");
-        ImGui.Spacing();
-
-        Toggle("Spend scrips on these goals", () => Cfg.EnableShopping, v => Cfg.EnableShopping = v,
-            "After gathering turn-ins and crafting turn-ins, buy the goals below at Enie.");
-
-        ImGui.SetNextItemWidth(220);
-        int dump = Cfg.ScripDumpAt;
-        if (ImGui.SliderInt("Spend scrips at##dumpat", ref dump, 5000, 9800))
-            Cfg.ScripDumpAt = (dump / 100) * 100;   // snap to 100s
-        if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(
-            "Only walk to Enie once scrips reach this. Applies to both the crafting turn-ins and the "
-            + "gathering (certification) turn-ins. Scrips cap at 10,000.");
-
-        Section("Purchase Goals");
-
-        if (ImGui.BeginTable("##goals", 5,
-            ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
-        {
-            ImGui.TableSetupColumn("On",    ImGuiTableColumnFlags.WidthFixed, 28);
-            ImGui.TableSetupColumn("Item",  ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("To Buy", ImGuiTableColumnFlags.WidthFixed, 64);
-            ImGui.TableSetupColumn("Keep Buying", ImGuiTableColumnFlags.WidthFixed, 80);
-            ImGui.TableSetupColumn("Remove",      ImGuiTableColumnFlags.WidthFixed, 58);
-            ImGui.TableHeadersRow();
-
-            int removeAt = -1;
-            for (int i = 0; i < Cfg.PurchaseGoals.Count; i++)
-            {
-                var g = Cfg.PurchaseGoals[i];
-                ImGui.TableNextRow();
-
-                ImGui.TableSetColumnIndex(0);
-                CenterNext(CheckboxWidth);
-                bool on = g.Enabled;
-                if (ImGui.Checkbox($"##on{i}", ref on)) { g.Enabled = on; Cfg.Save(); }
-
-                // Item: one dropdown of every shop's items, with a dashed shop
-                // header between groups — the shop is set from the pick, so
-                // there's no separate shop selector.
-                ImGui.TableSetColumnIndex(1);
                 ImGui.SetNextItemWidth(-1);
-                var itemPreview = string.IsNullOrWhiteSpace(g.ItemName) ? "(pick an item)" : g.ItemName;
-                if (ImGui.BeginCombo($"##name{i}", itemPreview))
-                {
-                    for (int shop = 0; shop < Configuration.ShopNames.Length; shop++)
-                    {
-                        ImGui.TextDisabled($"------ {Configuration.ShopNames[shop]} ------");
-                        foreach (var e in ShopCatalog.ForShop(shop))
-                            if (ImGui.Selectable(e.Name, e.Name == g.ItemName))
-                            { g.ItemName = e.Name; g.Shop = e.Shop; Cfg.Save(); }
-                    }
-                    ImGui.EndCombo();
-                }
-                if (!string.IsNullOrWhiteSpace(g.ItemName) && ImGui.IsItemHovered())
-                {
-                    var price    = ShopCatalog.PriceOf(g.ItemName);
-                    var bulk     = ShopCatalog.IsBulk(g.ItemName);
-                    var shopName = g.Shop >= 0 && g.Shop < Configuration.ShopNames.Length
-                        ? Configuration.ShopNames[g.Shop] : "?";
-                    ImGui.SetTooltip($"{shopName}  ·  "
-                        + (price > 0 ? $"{price:N0} scrips each" : "price not recorded yet")
-                        + (bulk ? "  ·  buy in bulk" : "  ·  one at a time"));
-                }
+                int radius = Cfg.NodeSearchRadius;
+                if (ImGui.SliderInt("##nsr", ref radius, 5, 60, "Node search radius: %d y")) Cfg.NodeSearchRadius = radius;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("How far from a waypoint to look for the spawned node.");
 
-                // To Buy: how many are left to purchase. The runner counts this
-                // down to 0 as it buys (inventory-independent), so it's safe to
-                // stash bought items in a retainer.
-                ImGui.TableSetColumnIndex(2);
-                if (g.KeepBuying)
-                {
-                    ImGui.TextColored(Green, "always");
-                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Buying forever — the count is ignored.");
-                }
-                else
+                ImGui.SetNextItemWidth(-1);
+                int gp = Cfg.BountifulMinGp;
+                if (ImGui.SliderInt("##gp", ref gp, 100, 1000, "Bountiful min GP: %d")) Cfg.BountifulMinGp = gp;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Cast Bountiful only above this GP — banks the rest for burst nodes.");
+
+                if (Cfg.AutoReinstance)
                 {
                     ImGui.SetNextItemWidth(-1);
-                    int tgt = g.Target;
-                    if (ImGui.InputInt($"##tgt{i}", ref tgt, 0)) g.Target = Math.Max(0, tgt);
+                    int mins = Cfg.ReinstanceMinutes;
+                    if (ImGui.SliderInt("##remins", ref mins, 30, 175, "Reinstance after: %d min")) Cfg.ReinstanceMinutes = mins;
                     if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip(g.Target > 0 ? $"{g.Target} left to buy — counts down as it buys."
-                                                      : "Done. Set a number to buy more.");
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Diadem cap is 3h — 150 min leaves margin.");
                 }
-
-                // Keep: buy this forever as a scrip sink so the balance never caps.
-                ImGui.TableSetColumnIndex(3);
-                CenterNext(CheckboxWidth);
-                bool keep = g.KeepBuying;
-                if (ImGui.Checkbox($"##keep{i}", ref keep))
-                {
-                    g.KeepBuying = keep;
-                    // Only ONE item is the scrip sink — turning this on turns it off
-                    // everywhere else, so leftover scrips all go to one place instead
-                    // of being split unpredictably between several.
-                    if (keep)
-                        foreach (var other in Cfg.PurchaseGoals)
-                            if (!ReferenceEquals(other, g)) other.KeepBuying = false;
-                    Cfg.Save();
-                }
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("Keep buying this forever (ignores the count) so leftover scrips "
-                                   + "always have somewhere to go and never cap.\n"
-                                   + "Only one item can be the sink — setting it here clears the others.");
-
-                ImGui.TableSetColumnIndex(4);
-                CenterNext(SmallButtonWidth("—"));
-                if (ImGui.SmallButton($"—##del{i}")) removeAt = i;
             }
+            EndCard();
+
+            ImGui.TableSetColumnIndex(1);
+            if (BeginCard("##set_repair"))
+            {
+                var worst = ItemHelper.LowestEquippedCondition();
+                CardHeader("Gear Repair", worst >= 0 ? $"Lowest: {worst}%" : "—",
+                           worst >= 0 ? (worst < Cfg.RepairThreshold ? Red : Green) : Gray);
+
+                if (worst >= 0)
+                    DrawBar(worst / 100f, worst < Cfg.RepairThreshold ? Red : Green, "", 8f);
+
+                ImGui.Spacing();
+                Toggle("Repair gear between instances", () => Cfg.EnableRepair, v => Cfg.EnableRepair = v,
+                    "On the way back into the Diadem, repair with dark matter if any equipped piece is worn.");
+
+                if (Cfg.EnableRepair)
+                {
+                    ImGui.SetNextItemWidth(-1);
+                    int pct = Cfg.RepairThreshold;
+                    if (ImGui.SliderInt("##repairpct", ref pct, 10, 99, "Repair below: %d%%")) Cfg.RepairThreshold = pct;
+                    if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                }
+            }
+            EndCard();
+
             ImGui.EndTable();
-            if (removeAt >= 0) { Cfg.PurchaseGoals.RemoveAt(removeAt); Cfg.Save(); }
         }
 
         ImGui.Spacing();
-        if (AccentButton("+ Add Goal##addgoal", ActionBtn, new Vector2(120, 0)))
-        { Cfg.PurchaseGoals.Add(new Configuration.PurchaseGoal()); Cfg.Save(); }
-        ImGui.SameLine();
-        ImGui.TextDisabled("Pick an item — its shop is set automatically. Hover for price.");
+
+        if (BeginCard("##set_craft"))
+        {
+            CardHeader("Crafting & Score Cap");
+
+            if (ImGui.BeginTable("##scraft_grid", 2, ImGuiTableFlags.SizingStretchSame))
+            {
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(0);
+                ImGui.SetNextItemWidth(-1);
+                int kEvery = Cfg.KupoEveryTurnIns;
+                if (ImGui.SliderInt("##kupon", ref kEvery, 5, 50, "Kupo every %d turn-ins")) Cfg.KupoEveryTurnIns = kEvery;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+
+                ImGui.TableSetColumnIndex(1);
+                ImGui.SetNextItemWidth(-1);
+                int kFloor = Cfg.KupoVoucherFloor;
+                if (ImGui.SliderInt("##kupofloor", ref kFloor, 0, 9, "Keep %d vouchers")) Cfg.KupoVoucherFloor = kFloor;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Stop playing kupo cards once this many vouchers remain (0 = spend all).");
+
+                ImGui.EndTable();
+            }
+
+            ImGui.Spacing();
+            Toggle("Stop at class score cap", () => Cfg.EnableScoreCap, v => Cfg.EnableScoreCap = v,
+                "Skip turn-ins and stop gathering for a class once its accumulated score reaches the cap below.");
+
+            if (Cfg.EnableScoreCap)
+            {
+                ImGui.SameLine(0, 16);
+                ImGui.SetNextItemWidth(220);
+                int max = Cfg.MaxAccumulatedScore;
+                if (ImGui.SliderInt("##maxscore", ref max, 100_000, 1_000_000, "Cap: %d")) Cfg.MaxAccumulatedScore = max;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+            }
+        }
+        EndCard();
+
+        ImGui.Spacing();
+
+        if (BeginCard("##set_diag"))
+        {
+            var lvl = DiagnosticsReport.LogLevelName(DiagnosticsReport.DalamudLogLevel());
+            CardHeader("Troubleshooting & Diagnostics", $"Log level: {lvl}",
+                       DiagnosticsReport.DebugCaptured ? Green : Amber);
+
+            if (!DiagnosticsReport.DebugCaptured)
+                ImGui.TextColored(Amber, $"Dalamud log level is {lvl} — set to Debug for full detail.");
+
+            if (AccentButton("Save Log Report##savelog", ActionBtn, new Vector2(165, 0)))
+            {
+                try
+                {
+                    _lastReportPath = DiagnosticsReport.Write(_plugin);
+                    ImGui.SetClipboardText(_lastReportPath);
+                    Plugin.ChatGui.Print($"[DiademGatherer] Report saved to {_lastReportPath} (path copied).");
+                }
+                catch (Exception ex)
+                {
+                    _lastReportPath = null;
+                    Plugin.ChatGui.PrintError($"[DiademGatherer] Couldn't write the report: {ex.Message}");
+                }
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Saves this plugin's recent log lines and settings next to the plugin config and copies the path.");
+
+            ImGui.SameLine();
+            if (AccentButton("Dump Score Windows##dumpscore", ActionBtn, new Vector2(165, 0)))
+            {
+                try
+                {
+                    var text = GameUiHelper.DumpAddon("HWDSupply")
+                             + "\n" + GameUiHelper.DumpAddon("HWDGathereInspect");
+                    var path = Path.Combine(Plugin.PluginInterface.GetPluginConfigDirectory(), "score-dump.txt");
+                    File.AppendAllText(path, $"--- {DateTime.Now:HH:mm:ss} ---\n{text}\n");
+                    ImGui.SetClipboardText(path);
+                    Plugin.ChatGui.Print($"[DiademGatherer] Dumped to {path} (path copied).");
+                }
+                catch (Exception ex)
+                {
+                    Plugin.ChatGui.PrintError($"[DiademGatherer] Dump failed: {ex.Message}");
+                }
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("With Potkin's turn-in or Flotpassant's appraisal window open, appends AtkValues and text to score-dump.txt.");
+
+            if (_lastReportPath != null)
+            {
+                ImGui.SameLine();
+                if (AccentButton("Open Folder##openlog", ActionBtn, new Vector2(110, 0)))
+                {
+                    try
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName        = Path.GetDirectoryName(_lastReportPath)!,
+                            UseShellExecute = true,
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Plugin.ChatGui.PrintError($"[DiademGatherer] Couldn't open the folder: {ex.Message}");
+                    }
+                }
+                ImGui.TextColored(Green, "Report saved — path copied to clipboard.");
+            }
+        }
+        EndCard();
     }
 
-    // ── small helpers ────────────────────────────────────────────────────────
+    // ── Small helpers ────────────────────────────────────────────────────────
 
-    // Centre the next widget of `width` horizontally within the current cell.
+    private static uint ExpectedJobForMode(GatheringMode mode) => mode switch
+    {
+        GatheringMode.Mining  => SkillCaster.MinerJobId,
+        GatheringMode.Botany  => SkillCaster.BotanistJobId,
+        GatheringMode.Fishing => SkillCaster.FisherJobId,
+        _                     => 0u,
+    };
+
+    private static string GatherJobName(uint jobId) => jobId switch
+    {
+        SkillCaster.MinerJobId    => "Miner",
+        SkillCaster.BotanistJobId => "Botanist",
+        SkillCaster.FisherJobId   => "Fisher",
+        _                         => "?",
+    };
+
+    private static void Swap<T>(List<T> list, int a, int b) => (list[a], list[b]) = (list[b], list[a]);
+
     private static void CenterNext(float width)
     {
         var avail = ImGui.GetContentRegionAvail().X;
@@ -941,9 +1612,6 @@ public sealed class MainWindow : Window
     }
 
     private static float CheckboxWidth => ImGui.GetFrameHeight();
-
-    private static float SmallButtonWidth(string label)
-        => ImGui.CalcTextSize(label).X + ImGui.GetStyle().FramePadding.X * 2f;
 
     private void Toggle(string label, Func<bool> get, Action<bool> set, string tip = "")
     {
@@ -960,12 +1628,4 @@ public sealed class MainWindow : Window
 
     private static string ClassName(uint job)
         => job is >= 8 and <= 15 ? CrafterNames[job - 8] : "?";
-
-    private static void IpcRow(string name, bool ok)
-    {
-        ImGui.TextColored(ok ? Green : Red, ok ? "●" : "○");
-        ImGui.SameLine();
-        ImGui.TextUnformatted(name);
-        if (!ok) { ImGui.SameLine(); ImGui.TextColored(Red, "not connected"); }
-    }
 }

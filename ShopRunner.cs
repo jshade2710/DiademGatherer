@@ -40,7 +40,7 @@ public sealed class ShopRunner
     // if none shows in this window the quantity was rejected.
     private static readonly TimeSpan RejectTimeout = TimeSpan.FromSeconds(1.2);
     // Below the cheapest scrip item there's nothing left to buy — bail fast.
-    private const int MinScripPrice = 500;
+    private static int MinScripPrice => ShopCatalog.MinPrice;
     private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(3);
 
     public ShopRunner(Configuration config, NavmeshIPC nav)
@@ -131,7 +131,7 @@ public sealed class ShopRunner
             if (_buyQty > 1) { _buyQtyCap = 1; return false; } // no confirm for a stack → buy singly
 
             if (ItemHelper.ScripCount() < MinScripPrice) { CloseShop(); return true; }
-            Plugin.Log.Information($"[DiademGatherer] \"{_buyGoal}\" wouldn't buy — skipping.");
+            Plugin.Log.Information($"\"{_buyGoal}\" wouldn't buy — skipping.");
             _skip.Add(_buyGoal);
             _buyQty    = 0;
             _buyQtyCap = 0;
@@ -269,7 +269,7 @@ public sealed class ShopRunner
             }
             else
             {
-                Plugin.Log.Information($"[DiademGatherer] Can't afford one \"{_buyGoal}\" ({unit}, have {scrips}) — skipping.");
+                Plugin.Log.Information($"Can't afford one \"{_buyGoal}\" ({unit}, have {scrips}) — skipping.");
                 _skip.Add(_buyGoal);
                 _buyQty    = 0;
                 _buyQtyCap = 0;

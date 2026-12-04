@@ -139,6 +139,8 @@ public static class ShopCatalog
         new(2, "Oddly Delicate Hammerhead Shark", 30),
     };
 
+    public static int MinPrice { get; } = Items.Min(e => e.Price);
+
     public static IEnumerable<Entry> ForShop(int shop)
     {
         foreach (var e in Items)

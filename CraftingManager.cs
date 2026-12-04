@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 using Dalamud.Plugin.Services;
 using DiademGatherer.IPC;
 
@@ -55,9 +55,10 @@ public sealed class CraftingManager : IDisposable
     // The crafting spot to return to after the Potkin/Lizbeth/Enie excursion.
     private Vector3? _homePos;
 
-    // Kupo-only test run (Play Kupo Now): after the kupo session, stop instead
-    // of continuing into shop/next-batch.
+    // Kupo-only or Shop-only on-demand runs: after the excursion, stop instead
+    // of continuing into the next crafting batch.
     private bool _kupoOnly;
+    private bool _shopOnly;
 
     // Set when a turn-in was declined because kupo vouchers were capped, so the
     // kupo session returns to Potkin instead of moving on to shopping/crafting.
@@ -80,10 +81,28 @@ public sealed class CraftingManager : IDisposable
     private static readonly TimeSpan KupoTimeout   = TimeSpan.FromMinutes(6);
     private static readonly TimeSpan CraftTimeout  = TimeSpan.FromMinutes(45);
 
-    public CraftState CurrentState => _state;
-    public bool       IsRunning    => _running;
+    public Func<bool>? OtherBotRunning { get; set; }
+
+    public CraftState CurrentState     => _state;
+    public bool       IsRunning        => _running;
     public bool       ArtisanAvailable => _artisan.IsAvailable;
+    public bool       NavmeshAvailable => _nav.IsAvailable;
     public string     CurrentGoalName  => _goal?.ItemName ?? "—";
+
+    public string StatusLabel => _state switch
+    {
+        CraftState.Idle        => "Idle",
+        CraftState.StartBatch  => "Starting batch",
+        CraftState.WaitArtisan => "Crafting via Artisan",
+        CraftState.GoToPotkin  => "Walking to Potkin",
+        CraftState.AwaitTurnIn => "Turning in collectables",
+        CraftState.GoToLizbeth => "Walking to Lizbeth",
+        CraftState.AwaitKupo   => "Playing Kupo of Fortune",
+        CraftState.KupoWrapUp  => "Closing Kupo dialogue",
+        CraftState.Shopping    => "Spending scrips at Enie",
+        CraftState.ReturnHome  => "Returning to crafting spot",
+        _                      => _state.ToString(),
+    };
 
     public CraftingManager(ArtisanIPC artisan, NavmeshIPC nav, Configuration config)
     {
@@ -98,10 +117,20 @@ public sealed class CraftingManager : IDisposable
     public void Start()
     {
         if (_running) return;
+        if (OtherBotRunning?.Invoke() == true)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] Stop the Route/Fishing loop before starting Crafting.");
+            return;
+        }
 
         if (Plugin.ClientState.TerritoryType != DiademData.FirmamentTerritoryId)
         {
             Plugin.ChatGui.PrintError("[DiademGatherer] Crafting runs in the Firmament — go there first.");
+            return;
+        }
+        if (!_nav.IsAvailable)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] vnavmesh is not available (install/enable it).");
             return;
         }
         if (!_artisan.IsAvailable)
@@ -117,6 +146,7 @@ public sealed class CraftingManager : IDisposable
 
         _running           = true;
         _kupoOnly          = false;
+        _shopOnly          = false;
         TurnInsSinceKupo   = 0;
         _resumeTurnInAfterKupo = false;
         _artisanKicks      = 0;
@@ -134,6 +164,7 @@ public sealed class CraftingManager : IDisposable
         if (!_running) return;
         _running  = false;
         _kupoOnly = false;
+        _shopOnly = false;
         _artisan.StopCrafting();
         _nav.Stop();
         SetState(CraftState.Idle);
@@ -159,19 +190,68 @@ public sealed class CraftingManager : IDisposable
             Plugin.ChatGui.PrintError("[DiademGatherer] Crafting loop is mid-step — let it finish or Stop first.");
             return;
         }
+        if (OtherBotRunning?.Invoke() == true)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] Stop the Route/Fishing loop first.");
+            return;
+        }
         if (Plugin.ClientState.TerritoryType != DiademData.FirmamentTerritoryId)
         {
             Plugin.ChatGui.PrintError("[DiademGatherer] Kupo runs in the Firmament — go there first.");
             return;
         }
+        if (!_nav.IsAvailable)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] vnavmesh is not available.");
+            return;
+        }
 
         _running   = true;
         _kupoOnly  = true;
+        _shopOnly  = false;
         _kupoPlays = 0;
         _kupoStep  = DateTime.MinValue;
         _homePos   = Plugin.ObjectTable.LocalPlayer?.Position;
         Plugin.ChatGui.Print("[DiademGatherer] Play Kupo Now — heading to Lizbeth.");
         SetState(CraftState.GoToLizbeth);
+    }
+
+    // On-demand: walk to Enie, spend scrips on pending goals, and stop.
+    public void ForceShop()
+    {
+        if (_running && _state != CraftState.Idle)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] Crafting/Shop loop is already running — Stop it first.");
+            return;
+        }
+        if (OtherBotRunning?.Invoke() == true)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] Stop the Route/Fishing loop first.");
+            return;
+        }
+        if (Plugin.ClientState.TerritoryType != DiademData.FirmamentTerritoryId)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] Enie is in the Firmament — go there first.");
+            return;
+        }
+        if (!_nav.IsAvailable)
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] vnavmesh is not available.");
+            return;
+        }
+        if (!ShopGoals.AnyPending(_config))
+        {
+            Plugin.ChatGui.PrintError("[DiademGatherer] No enabled purchase goals with remaining count (or shopping is disabled).");
+            return;
+        }
+
+        _running           = true;
+        _kupoOnly          = false;
+        _shopOnly          = true;
+        _turnInInterrupted = false;
+        _homePos           = Plugin.ObjectTable.LocalPlayer?.Position;
+        Plugin.ChatGui.Print("[DiademGatherer] Spend Scrips Now — heading to Enie.");
+        GoShopping();
     }
 
     // ── Tick ───────────────────────────────────────────────────────────────────
@@ -221,7 +301,7 @@ public sealed class CraftingManager : IDisposable
             var score = LastScore(job);
             if (_config.EnableScoreCap && score >= 0 && score >= _config.MaxAccumulatedScore)
             {
-                Plugin.Log.Information($"[DiademGatherer] Skipping \"{g.ItemName}\": its class scores "
+                Plugin.Log.Information($"Skipping \"{g.ItemName}\": its class scores "
                     + $"{score:N0} >= cap {_config.MaxAccumulatedScore:N0}.");
                 continue;
             }
@@ -242,7 +322,7 @@ public sealed class CraftingManager : IDisposable
         {
             Plugin.ChatGui.Print("[DiademGatherer] No craft goal left to run — every goal is disabled, "
                 + "already skipped for missing materials, or over the score cap. Stopping.");
-            Plugin.Log.Warning($"[DiademGatherer] NextGoal found nothing. goals={_config.CraftGoals.Count} "
+            Plugin.Log.Warning($"NextGoal found nothing. goals={_config.CraftGoals.Count} "
                 + $"skipped={_skippedGoals.Count} scoreCap={(_config.EnableScoreCap ? _config.MaxAccumulatedScore.ToString("N0") : "off")}");
             Stop();
             return;
@@ -300,7 +380,7 @@ public sealed class CraftingManager : IDisposable
         // exactly like "crafted nothing" — which would silently re-craft forever
         // instead of turning in. Log what we actually measured.
         var have = ItemHelper.CountInInventory(_goal!.ItemName);
-        Plugin.Log.Information($"[DiademGatherer] Batch check \"{_goal.ItemName}\": "
+        Plugin.Log.Information($"Batch check \"{_goal.ItemName}\": "
             + $"have={have} (itemId={ItemHelper.ResolveItemId(_goal.ItemName)}) batch={_goal.Batch} "
             + $"→ {(have < 0 ? "UNRESOLVED — cannot count" : have >= _goal.Batch ? "turn in" : have > 0 ? "partial turn in" : "nothing crafted")}");
 
@@ -492,7 +572,7 @@ public sealed class CraftingManager : IDisposable
         if (GameUiHelper.SupplyActiveTab() == classIndex && GameUiHelper.SupplyRow0NameContains(shortName))
         {
             var score = GameUiHelper.SupplyAccumulatedScore();
-            Plugin.Log.Information($"[DiademGatherer] Turn-in score check: class tab {classIndex} "
+            Plugin.Log.Information($"Turn-in score check: class tab {classIndex} "
                 + $"(job {_goalJob}) reads {score:N0} / cap {_config.MaxAccumulatedScore:N0}"
                 + (_config.EnableScoreCap ? "" : " (cap disabled)"));
 
@@ -733,6 +813,14 @@ public sealed class CraftingManager : IDisposable
 
     private void EndShopping()
     {
+        if (_shopOnly)
+        {
+            _shopOnly = false;
+            Plugin.ChatGui.Print("[DiademGatherer] Shopping complete.");
+            Stop();
+            return;
+        }
+
         // If we broke off a turn-in to shop, go back to Potkin and finish it;
         // otherwise return to the crafting spot for the next batch.
         if (_turnInInterrupted)
