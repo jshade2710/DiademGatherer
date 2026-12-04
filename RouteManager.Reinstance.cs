@@ -98,7 +98,7 @@ public sealed partial class RouteManager
         {
             _leaveQuitTries++;
             if (Plugin.Condition[ConditionFlag.Fishing]
-                || _config.Mode == GatheringMode.Fishing
+                || _runMode == GatheringMode.Fishing
                 || Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId == SkillCaster.FisherJobId)
             {
                 SkillCaster.TryQuitFishing();
@@ -170,10 +170,9 @@ public sealed partial class RouteManager
         _ => 0u,
     };
 
-    // The job this run earns points on. Driven by the selected mode, which is
-    // the one thing that's meaningful for all three — fishing has no route to
-    // read a category off.
-    private uint ActiveJob => _config.Mode switch
+    // The job this run earns points on. Locked to _runMode at Start() so
+    // browsing other UI pages during a run never changes the active job.
+    private uint ActiveJob => (_running ? _runMode : _config.Mode) switch
     {
         GatheringMode.Mining  => SkillCaster.MinerJobId,
         GatheringMode.Botany  => SkillCaster.BotanistJobId,
@@ -278,7 +277,7 @@ public sealed partial class RouteManager
         }
 
         // Don't re-enter the Diadem for fishing if we're completely out of bait.
-        if (_config.Mode == GatheringMode.Fishing)
+        if (_runMode == GatheringMode.Fishing)
         {
             var baitCount = ItemHelper.BaitCountForHole(_fishHole, out var baitName);
             if (baitCount == 0)
@@ -687,7 +686,7 @@ public sealed partial class RouteManager
         if (_barrenInstances >= 2)
         {
             Plugin.ChatGui.PrintError(
-                _config.Mode == GatheringMode.Fishing
+                _runMode == GatheringMode.Fishing
                     ? "[DiademGatherer] Two instances in a row with zero fish — reinstancing isn't the " +
                       "problem. Check the AutoHook preset name and that you're on Fisher. Stopping."
                     : "[DiademGatherer] Two instances in a row with zero gathers — reinstancing isn't " +
@@ -699,7 +698,7 @@ public sealed partial class RouteManager
 
         _instanceEnteredAt = DateTime.UtcNow;
 
-        if (_config.Mode == GatheringMode.Fishing)
+        if (_runMode == GatheringMode.Fishing)
         {
             Plugin.ChatGui.Print("[DiademGatherer] Reinstanced — heading back to the hole.");
             BeginFishing();

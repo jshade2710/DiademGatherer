@@ -18,6 +18,15 @@ public sealed class MainWindow : Window
     private Vector2       _fullSize       = new(760, 540);
     private bool          _pendingResize;
 
+    // Cached per-hour rate readouts — refreshed on each new catch/gather (or
+    // every 60s) once 5 minutes have elapsed, so numbers don't visibly tick down.
+    private int      _cachedFishCount = -1;
+    private DateTime _cachedFishRateAt = DateTime.MinValue;
+    private string   _cachedFishRate   = "";
+    private int      _cachedGatherCount = -1;
+    private DateTime _cachedGatherRateAt = DateTime.MinValue;
+    private string   _cachedGatherRate   = "";
+
     // Palette (dark slate + warm gold accent, inspired by GBR & RSR)
     private static readonly Vector4 Green     = new(0.35f, 0.90f, 0.48f, 1f);
     private static readonly Vector4 Red       = new(0.95f, 0.40f, 0.36f, 1f);
@@ -122,11 +131,9 @@ public sealed class MainWindow : Window
         if (!string.IsNullOrEmpty(rightText))
         {
             var w = ImGui.CalcTextSize(rightText).X;
-            var avail = ImGui.GetContentRegionAvail().X;
             ImGui.SameLine();
-            var cur = ImGui.GetCursorPosX();
-            var target = cur + avail - w;
-            if (target > cur) ImGui.SetCursorPosX(target);
+            var target = ImGui.GetContentRegionMax().X - w;
+            if (target > ImGui.GetCursorPosX()) ImGui.SetCursorPosX(target);
             if (rightColor.HasValue) ImGui.TextColored(rightColor.Value, rightText);
             else                     ImGui.TextDisabled(rightText);
         }
@@ -228,7 +235,8 @@ public sealed class MainWindow : Window
 
             // Left sidebar rail
             ImGui.PushStyleColor(ImGuiCol.ChildBg, SidebarBg);
-            if (ImGui.BeginChild("##sidebar", new Vector2(sidebarW, avail.Y), true))
+            if (ImGui.BeginChild("##sidebar", new Vector2(sidebarW, avail.Y), true,
+                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
             {
                 DrawSidebar();
             }
@@ -266,12 +274,12 @@ public sealed class MainWindow : Window
             var msg = Logout.IsExecuting
                 ? $"Logging out ({Logout.Reason})…"
                 : $"Auto-logout in {(int)rem.TotalMinutes}m {rem.Seconds:D2}s  ·  {Logout.Reason}";
+            ImGui.AlignTextToFramePadding();
             ImGui.TextColored(Amber, msg);
 
             const float cancelW = 115f;
-            var avail = ImGui.GetContentRegionAvail().X;
             ImGui.SameLine();
-            var target = ImGui.GetCursorPosX() + avail - cancelW;
+            var target = ImGui.GetContentRegionMax().X - cancelW;
             if (target > ImGui.GetCursorPosX()) ImGui.SetCursorPosX(target);
             if (AccentButton("Cancel Logout##clout", StopBtn, new Vector2(cancelW, 0)))
                 Logout.Cancel("cancelled by user");
@@ -360,13 +368,12 @@ public sealed class MainWindow : Window
             ImGui.EndGroup();
 
             // Right: Compact Instance Timer + Quick Action button(s) + Mini toggle
-            var rightBlockW = Mgr.IsRunning ? 335f : 275f;
+            var rightBlockW = Mgr.IsRunning ? 305f : 260f;
             var rightX = ImGui.GetWindowWidth() - rightBlockW - 12f;
             if (rightX > ImGui.GetCursorPosX() + 140f)
             {
                 ImGui.SameLine();
-                ImGui.SetCursorPos(new Vector2(rightX, 8f));
-                ImGui.BeginGroup();
+                ImGui.SetCursorPos(new Vector2(rightX, 10f));
 
                 // Instance timer mini readout
                 ImGui.BeginGroup();
@@ -392,10 +399,8 @@ public sealed class MainWindow : Window
                 }
                 ImGui.EndGroup();
 
-                ImGui.SameLine(0, 8);
-
-                // Quick Pause / Stop / Start buttons
-                ImGui.SetCursorPosY(11f);
+                // Quick Pause / Stop / Start + Mini buttons in their own centered row
+                ImGui.SetCursorPos(new Vector2(rightX + 113f, 13f));
                 if (Mgr.IsRunning)
                 {
                     if (Mgr.IsPaused) { if (AccentButton("Resume##hdrres", GoBtn, new Vector2(68, 30)))   Mgr.Resume(); }
@@ -420,8 +425,6 @@ public sealed class MainWindow : Window
                 }
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip(_compact ? "Expand full window" : "Collapse to compact status bar");
-
-                ImGui.EndGroup();
             }
         }
         ImGui.EndChild();
@@ -470,7 +473,7 @@ public sealed class MainWindow : Window
         SidebarItem(NavPage.Settings,  FontAwesomeIcon.Cog,         "Settings");
 
         // Pin dependency health + version to bottom of sidebar
-        const float footerHeight = 96f;
+        const float footerHeight = 110f;
         var spaceLeft = ImGui.GetContentRegionAvail().Y - footerHeight;
         if (spaceLeft > 4f) ImGui.Dummy(new Vector2(0, spaceLeft));
 
@@ -547,9 +550,8 @@ public sealed class MainWindow : Window
         var status = ok ? okLabel : "Off";
         var w = ImGui.CalcTextSize(status).X;
         ImGui.SameLine();
-        var cur = ImGui.GetCursorPosX();
-        var target = cur + ImGui.GetContentRegionAvail().X - w;
-        if (target > cur) ImGui.SetCursorPosX(target);
+        var target = ImGui.GetContentRegionMax().X - w;
+        if (target > ImGui.GetCursorPosX()) ImGui.SetCursorPosX(target);
         ImGui.TextColored(ok ? Green : Red, status);
     }
 
@@ -568,7 +570,7 @@ public sealed class MainWindow : Window
         {
             CardHeader("Route Selection", "16 built-in nodes each");
 
-            if (Cfg.Mode is not (GatheringMode.Mining or GatheringMode.Botany))
+            if (!Mgr.IsRunning && Cfg.Mode is not (GatheringMode.Mining or GatheringMode.Botany))
             {
                 Cfg.Mode = _lastGatherMode;
                 var first = DiademData.RoutesFor(Cfg.Mode).FirstOrDefault();
@@ -660,7 +662,7 @@ public sealed class MainWindow : Window
                 var badge  = $"{score / 1000}k{(capped ? " ✓" : "")}";
                 var w      = ImGui.CalcTextSize(badge).X;
                 ImGui.SameLine();
-                var target = ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - w;
+                var target = ImGui.GetContentRegionMax().X - w;
                 if (target > ImGui.GetCursorPosX()) ImGui.SetCursorPosX(target);
                 ImGui.TextColored(capped ? Amber : Green, badge);
             }
@@ -687,8 +689,22 @@ public sealed class MainWindow : Window
                 ImGui.TableSetColumnIndex(1);
                 ImGui.TextDisabled("Gathers This Instance");
                 var gText = $"{Mgr.GathersThisInstance:N0}";
-                if (Mgr.InstanceElapsed is { TotalMinutes: >= 1 } ge && Mgr.GathersThisInstance > 0)
-                    gText += $"  (~{Mgr.GathersThisInstance / ge.TotalHours:N0}/hr)";
+                if (Mgr.InstanceElapsed is { TotalMinutes: >= 5 } ge && Mgr.GathersThisInstance > 0)
+                {
+                    if (Mgr.GathersThisInstance != _cachedGatherCount
+                        || DateTime.UtcNow - _cachedGatherRateAt >= TimeSpan.FromMinutes(1))
+                    {
+                        _cachedGatherCount  = Mgr.GathersThisInstance;
+                        _cachedGatherRateAt = DateTime.UtcNow;
+                        _cachedGatherRate   = $"  (~{Mgr.GathersThisInstance / ge.TotalHours:N0}/hr)";
+                    }
+                    gText += _cachedGatherRate;
+                }
+                else
+                {
+                    _cachedGatherCount = -1;
+                    _cachedGatherRate  = "";
+                }
                 ImGui.TextUnformatted(gText);
 
                 ImGui.TableSetColumnIndex(2);
@@ -722,6 +738,12 @@ public sealed class MainWindow : Window
 
     private void DrawFishingPage()
     {
+        if (!Mgr.IsRunning && Cfg.Mode != GatheringMode.Fishing)
+        {
+            Cfg.Mode = GatheringMode.Fishing;
+            Cfg.Save();
+        }
+
         if (Mgr.IsRunning && Mgr.IsFishing)
         {
             DrawFishingLiveCard();
@@ -915,14 +937,23 @@ public sealed class MainWindow : Window
 
                 ImGui.TableSetColumnIndex(1);
                 ImGui.TextDisabled("Rate");
-                if (Mgr.InstanceElapsed is { TotalMinutes: >= 1 } fe && Mgr.FishCaught > 0)
+                if (Mgr.InstanceElapsed is { TotalMinutes: >= 5 } fe && Mgr.FishCaught > 0)
                 {
-                    var perHr = Mgr.FishCaught / fe.TotalHours;
-                    ImGui.TextUnformatted($"~{perHr:N0}/hr  (~{perHr * Mgr.FishingHole.PointsEach:N0} pts/hr)");
+                    if (Mgr.FishCaught != _cachedFishCount
+                        || DateTime.UtcNow - _cachedFishRateAt >= TimeSpan.FromMinutes(1))
+                    {
+                        _cachedFishCount  = Mgr.FishCaught;
+                        _cachedFishRateAt = DateTime.UtcNow;
+                        var perHr = Mgr.FishCaught / fe.TotalHours;
+                        _cachedFishRate = $"~{perHr:N0}/hr  (~{perHr * Mgr.FishingHole.PointsEach:N0} pts/hr)";
+                    }
+                    ImGui.TextUnformatted(_cachedFishRate);
                 }
                 else
                 {
-                    ImGui.TextDisabled("measuring…");
+                    _cachedFishCount = -1;
+                    _cachedFishRate  = "";
+                    ImGui.TextDisabled("warming up…");
                 }
 
                 ImGui.TableSetColumnIndex(2);

@@ -36,10 +36,11 @@ public sealed partial class RouteManager : IDisposable
     private readonly Configuration     _config;
     private readonly AutoLogoutManager _autoLogout;
 
-    private BotState _state        = BotState.Idle;
-    private DateTime _stateEntered = DateTime.UtcNow;
-    private bool     _running      = false;
-    private bool     _paused       = false;
+    private BotState      _state        = BotState.Idle;
+    private DateTime      _stateEntered = DateTime.UtcNow;
+    private bool          _running      = false;
+    private bool          _paused       = false;
+    private GatheringMode _runMode      = GatheringMode.Mining; // locked at Start() so browsing UI tabs never mutates an active run
 
     // Playback position
     private RouteDefinition? _route;
@@ -270,6 +271,7 @@ public sealed partial class RouteManager : IDisposable
             Plugin.ChatGui.Print("[DiademGatherer] Note: you don't appear to be in the Diadem.");
 
         _route            = route;
+        _runMode          = route.Category;
         _running          = true;
         _inLeadIn         = route.LeadIn.Count > 0;
         _seqIndex         = 0;
@@ -397,6 +399,7 @@ public sealed partial class RouteManager : IDisposable
         }
 
         _route               = null;   // fishing has no route; see note above
+        _runMode             = GatheringMode.Fishing;
         _running             = true;
         _fishSpot            = null;   // re-resolve, in case the hole changed
         _retryAt             = DateTime.MinValue;
@@ -563,7 +566,7 @@ public sealed partial class RouteManager : IDisposable
                 if (IsZoning) break;
                 if (Plugin.ClientState.TerritoryType == DiademData.DiademTerritoryId)
                 {
-                    if (_config.Mode == GatheringMode.Fishing)
+                    if (_runMode == GatheringMode.Fishing)
                     {
                         Plugin.ChatGui.Print("[DiademGatherer] Entered the Diadem — heading for the hole.");
                         BeginFishing();
