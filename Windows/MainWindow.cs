@@ -645,7 +645,7 @@ public sealed class MainWindow : Window
         ImGui.PushStyleColor(ImGuiCol.Border,  selected ? Accent   : BorderCol);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10, 8));
 
-        if (ImGui.BeginChild($"##mc_{mode}", new Vector2(-1, 58), true,
+        if (ImGui.BeginChild($"##mc_{mode}", new Vector2(-1, 64), true,
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
             if (ImGui.RadioButton(title, selected))
@@ -1224,14 +1224,17 @@ public sealed class MainWindow : Window
 
     private void DrawCraftGoals(CraftingManager cm)
     {
+        var onColW     = MathF.Max(32f, CheckboxWidth + 8f);
+        var actionColW = SmallButtonWidth("↑") + SmallButtonWidth("↓") + SmallButtonWidth("×") + 10f;
+
         if (ImGui.BeginTable("##craftgoals", 5,
             ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
         {
-            ImGui.TableSetupColumn("On",          ImGuiTableColumnFlags.WidthFixed, 28);
+            ImGui.TableSetupColumn("On",          ImGuiTableColumnFlags.WidthFixed, onColW);
             ImGui.TableSetupColumn("Collectable", ImGuiTableColumnFlags.WidthStretch);
             ImGui.TableSetupColumn("Batch",       ImGuiTableColumnFlags.WidthFixed, 60);
-            ImGui.TableSetupColumn("Have",        ImGuiTableColumnFlags.WidthFixed, 46);
-            ImGui.TableSetupColumn("",            ImGuiTableColumnFlags.WidthFixed, 66);
+            ImGui.TableSetupColumn("Have",        ImGuiTableColumnFlags.WidthFixed, 48);
+            ImGui.TableSetupColumn("",            ImGuiTableColumnFlags.WidthFixed, actionColW);
             ImGui.TableHeadersRow();
 
             int removeAt = -1;
@@ -1281,12 +1284,13 @@ public sealed class MainWindow : Window
                 if (i == 0) ImGui.BeginDisabled();
                 if (ImGui.SmallButton($"↑##cup{i}")) moveUp = i;
                 if (i == 0) ImGui.EndDisabled();
-                ImGui.SameLine(0, 2);
+                ImGui.SameLine(0, 3);
                 if (i == Cfg.CraftGoals.Count - 1) ImGui.BeginDisabled();
                 if (ImGui.SmallButton($"↓##cdn{i}")) moveDown = i;
                 if (i == Cfg.CraftGoals.Count - 1) ImGui.EndDisabled();
-                ImGui.SameLine(0, 2);
-                if (ImGui.SmallButton($"—##cdel{i}")) removeAt = i;
+                ImGui.SameLine(0, 3);
+                if (ImGui.SmallButton($"×##cdel{i}")) removeAt = i;
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
             }
             ImGui.EndTable();
             if (removeAt >= 0) { Cfg.CraftGoals.RemoveAt(removeAt); Cfg.Save(); }
@@ -1383,9 +1387,9 @@ public sealed class MainWindow : Window
             if (Cfg.EnableShopping)
             {
                 ImGui.SameLine(0, 16);
-                ImGui.SetNextItemWidth(190);
+                ImGui.SetNextItemWidth(-1);
                 int dump = Cfg.ScripDumpAt;
-                if (ImGui.SliderInt("Spend at##dumpat", ref dump, 5000, 9800))
+                if (ImGui.SliderInt("##dumpat", ref dump, 5000, 9800, "Spend at %d"))
                     Cfg.ScripDumpAt = (dump / 100) * 100;
                 if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip(
@@ -1400,14 +1404,18 @@ public sealed class MainWindow : Window
         {
             CardHeader("Purchase Goals", "Top-to-bottom priority · sink runs last");
 
+            var onColW     = MathF.Max(32f, CheckboxWidth + 8f);
+            var keepColW   = MathF.Max(84f, ImGui.CalcTextSize("Keep Buying").X + 12f);
+            var actionColW = SmallButtonWidth("↑") + SmallButtonWidth("↓") + SmallButtonWidth("×") + 10f;
+
             if (ImGui.BeginTable("##goals", 5,
                 ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
             {
-                ImGui.TableSetupColumn("On",          ImGuiTableColumnFlags.WidthFixed, 28);
+                ImGui.TableSetupColumn("On",          ImGuiTableColumnFlags.WidthFixed, onColW);
                 ImGui.TableSetupColumn("Item",        ImGuiTableColumnFlags.WidthStretch);
                 ImGui.TableSetupColumn("To Buy",      ImGuiTableColumnFlags.WidthFixed, 64);
-                ImGui.TableSetupColumn("Keep Buying", ImGuiTableColumnFlags.WidthFixed, 80);
-                ImGui.TableSetupColumn("",            ImGuiTableColumnFlags.WidthFixed, 66);
+                ImGui.TableSetupColumn("Keep Buying", ImGuiTableColumnFlags.WidthFixed, keepColW);
+                ImGui.TableSetupColumn("",            ImGuiTableColumnFlags.WidthFixed, actionColW);
                 ImGui.TableHeadersRow();
 
                 int removeAt = -1;
@@ -1499,12 +1507,13 @@ public sealed class MainWindow : Window
                     if (i == 0) ImGui.BeginDisabled();
                     if (ImGui.SmallButton($"↑##sup{i}")) moveUp = i;
                     if (i == 0) ImGui.EndDisabled();
-                    ImGui.SameLine(0, 2);
+                    ImGui.SameLine(0, 3);
                     if (i == Cfg.PurchaseGoals.Count - 1) ImGui.BeginDisabled();
                     if (ImGui.SmallButton($"↓##sdn{i}")) moveDown = i;
                     if (i == Cfg.PurchaseGoals.Count - 1) ImGui.EndDisabled();
-                    ImGui.SameLine(0, 2);
-                    if (ImGui.SmallButton($"—##del{i}")) removeAt = i;
+                    ImGui.SameLine(0, 3);
+                    if (ImGui.SmallButton($"×##del{i}")) removeAt = i;
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
                 }
                 ImGui.EndTable();
                 if (removeAt >= 0) { Cfg.PurchaseGoals.RemoveAt(removeAt); Cfg.Save(); }
@@ -1632,7 +1641,7 @@ public sealed class MainWindow : Window
             if (Cfg.EnableScoreCap)
             {
                 ImGui.SameLine(0, 16);
-                ImGui.SetNextItemWidth(220);
+                ImGui.SetNextItemWidth(-1);
                 int max = Cfg.MaxAccumulatedScore;
                 if (ImGui.SliderInt("##maxscore", ref max, 100_000, 1_000_000, "Cap: %d")) Cfg.MaxAccumulatedScore = max;
                 if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
@@ -1742,6 +1751,9 @@ public sealed class MainWindow : Window
     }
 
     private static float CheckboxWidth => ImGui.GetFrameHeight();
+
+    private static float SmallButtonWidth(string label)
+        => ImGui.CalcTextSize(label).X + ImGui.GetStyle().FramePadding.X * 2f;
 
     private void Toggle(string label, Func<bool> get, Action<bool> set, string tip = "")
     {
