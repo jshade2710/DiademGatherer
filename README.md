@@ -37,6 +37,28 @@ Fortune) for the collectables side.
 - [AutoHook](https://github.com/InitialDet/AutoHook) — only if you use Fishing mode
 - [Artisan](https://github.com/PunishXIV/Artisan) — only if you use the Crafting tab
 
+## Installation
+
+DiademGatherer isn't in Dalamud's official plugin list, so you add its repository
+to Dalamud once and then install it like any other plugin.
+
+1. In game, type `/xlsettings` and open the **Experimental** tab.
+2. Under **Custom Plugin Repositories**, paste this URL into the empty box:
+
+   ```
+   https://raw.githubusercontent.com/jshade2710/DiademGatherer/main/pluginmaster.json
+   ```
+
+3. Tick **Enabled** next to it, click the **+** button, then **Save and Close**.
+4. Type `/xlplugins`, go to **All Plugins**, search for **Diadem Gatherer**, and
+   click **Install**.
+5. Install the plugins it depends on (see [Requirements](#requirements)) the
+   same way — at minimum **vnavmesh**. Each one's page explains where to get it.
+
+Updates arrive automatically through Dalamud from then on, like any other
+plugin. To remove it, uninstall it from `/xlplugins`; you can also delete the
+repository URL from `/xlsettings` if you won't use it again.
+
 ## Usage
 
 `/diadem` toggles the window. Everything is driven from there: Routes, Crafting,
