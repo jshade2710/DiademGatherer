@@ -25,9 +25,10 @@ public enum CraftState
 
 public sealed class CraftingManager : IDisposable
 {
-    private readonly ArtisanIPC    _artisan;
-    private readonly NavmeshIPC    _nav;
-    private readonly Configuration _config;
+    private readonly ArtisanIPC        _artisan;
+    private readonly NavmeshIPC        _nav;
+    private readonly Configuration     _config;
+    private readonly AutoLogoutManager _autoLogout;
 
     private CraftState _state = CraftState.Idle;
     private DateTime   _stateEntered = DateTime.UtcNow;
@@ -69,10 +70,11 @@ public sealed class CraftingManager : IDisposable
     public int TurnInsTotal     { get; private set; }
     public int TurnInsSinceKupo { get; private set; }
 
-    // Last accumulated score read per crafter job (8..15), used to skip capped
-    // classes without opening the window.
+    // Last accumulated score read per crafter job (8..15), falling back to the
+    // persisted score so UI tooltips and cap skips survive restarts.
     private readonly Dictionary<uint, int> _scoreByJob = new();
-    public int LastScore(uint job) => _scoreByJob.TryGetValue(job, out var s) ? s : -1;
+    public int LastScore(uint job)
+        => _scoreByJob.TryGetValue(job, out var s) ? s : _config.GetLastKnownScore(job);
 
     private const string PotkinName  = "Potkin";
     private const string LizbethName = "Lizbeth";
@@ -104,12 +106,13 @@ public sealed class CraftingManager : IDisposable
         _                      => _state.ToString(),
     };
 
-    public CraftingManager(ArtisanIPC artisan, NavmeshIPC nav, Configuration config)
+    public CraftingManager(ArtisanIPC artisan, NavmeshIPC nav, Configuration config, AutoLogoutManager autoLogout)
     {
-        _artisan = artisan;
-        _nav     = nav;
-        _config  = config;
-        _shop    = new ShopRunner(config, nav);
+        _artisan    = artisan;
+        _nav        = nav;
+        _config     = config;
+        _autoLogout = autoLogout;
+        _shop       = new ShopRunner(config, nav);
     }
 
     // ── Controls ───────────────────────────────────────────────────────────────
@@ -117,6 +120,7 @@ public sealed class CraftingManager : IDisposable
     public void Start()
     {
         if (_running) return;
+        _autoLogout.Cancel();
         if (OtherBotRunning?.Invoke() == true)
         {
             Plugin.ChatGui.PrintError("[DiademGatherer] Stop the Route/Fishing loop before starting Crafting.");
@@ -325,6 +329,7 @@ public sealed class CraftingManager : IDisposable
             Plugin.Log.Warning($"NextGoal found nothing. goals={_config.CraftGoals.Count} "
                 + $"skipped={_skippedGoals.Count} scoreCap={(_config.EnableScoreCap ? _config.MaxAccumulatedScore.ToString("N0") : "off")}");
             Stop();
+            _autoLogout.Schedule(_skippedGoals.Count > 0 ? "out of crafts" : "all craft goals finished / capped");
             return;
         }
 
@@ -579,6 +584,7 @@ public sealed class CraftingManager : IDisposable
             if (score >= 0)
             {
                 _scoreByJob[_goalJob] = score;
+                _config.RecordScore(_goalJob, score);
                 if (_config.EnableScoreCap && score >= _config.MaxAccumulatedScore)
                 {
                     Plugin.ChatGui.Print(

@@ -192,4 +192,58 @@ public static class ItemHelper
         var builtin = im->GetInventoryItemCount(id);
         return Math.Max(total, builtin);
     }
+
+    // Number of empty slots across the 4 main inventory bags (-1 if unavailable).
+    public static unsafe int FreeInventorySlots()
+    {
+        var im = InventoryManager.Instance();
+        if (im == null) return -1;
+
+        var free = 0;
+        foreach (var bag in PlayerBags)
+        {
+            var container = im->GetInventoryContainer(bag);
+            if (container == null || !container->IsLoaded) continue;
+            for (var i = 0; i < container->Size; i++)
+            {
+                var slot = container->GetInventorySlot(i);
+                if (slot != null && slot->ItemId == 0) free++;
+            }
+        }
+        return free;
+    }
+
+    private static readonly string[] DiademBaits =
+    {
+        "Diadem Hoverworm",
+        "Diadem Crane Fly",
+        "Diadem Balloon Bug",
+        "Diadem Red Balloon",
+    };
+
+    // Bait count for a Diadem fishing hole (-1 if inventory unavailable).
+    public static int BaitCountForHole(DiademData.FishingHole hole, out string baitLabel)
+    {
+        if (hole.Label == DiademData.Sweatfish.Label)
+        {
+            baitLabel = "Diadem Hoverworm";
+            return CountInInventory(baitLabel);
+        }
+        if (hole.Label == DiademData.Sculptor.Label)
+        {
+            baitLabel = "Diadem Crane Fly";
+            return CountInInventory(baitLabel);
+        }
+
+        // Mooch holes accept any Diadem skyfishing bait.
+        baitLabel = "Diadem bait";
+        var total = 0;
+        var anyReadable = false;
+        foreach (var b in DiademBaits)
+        {
+            var c = CountInInventory(b);
+            if (c >= 0) { total += c; anyReadable = true; }
+        }
+        return anyReadable ? total : -1;
+    }
 }

@@ -152,13 +152,22 @@ public sealed partial class RouteManager
         0 => "Miner", 1 => "Botanist", 2 => "Fisher", _ => $"tab {tab}",
     };
 
-    // Score for a gathering job, or -1 if we haven't certified with it yet.
-    public int GatherScore(uint job) => job switch
+    // Score for a gathering job, falling back to the last persisted score so
+    // the UI has real progress bars immediately after a restart.
+    public int GatherScore(uint job)
     {
-        SkillCaster.MinerJobId    => _gatherScoreByTab.TryGetValue(0, out var m) ? m : -1,
-        SkillCaster.BotanistJobId => _gatherScoreByTab.TryGetValue(1, out var b) ? b : -1,
-        SkillCaster.FisherJobId   => _gatherScoreByTab.TryGetValue(2, out var f) ? f : -1,
-        _                         => -1,
+        var tab = JobCertTab(job);
+        if (tab >= 0 && _gatherScoreByTab.TryGetValue(tab, out var live))
+            return live;
+        return _config.GetLastKnownScore(job);
+    }
+
+    private static uint CertTabJob(int tab) => tab switch
+    {
+        0 => SkillCaster.MinerJobId,
+        1 => SkillCaster.BotanistJobId,
+        2 => SkillCaster.FisherJobId,
+        _ => 0u,
     };
 
     // The job this run earns points on. Driven by the selected mode, which is
@@ -259,11 +268,27 @@ public sealed partial class RouteManager
         var job = ActiveJob;
         if (job != 0 && JobCapped(job))
         {
+            var jobName = CertTabName(JobCertTab(job));
             Plugin.ChatGui.Print(
-                $"[DiademGatherer] {CertTabName(JobCertTab(job))} has reached " +
+                $"[DiademGatherer] {jobName} has reached " +
                 $"{_config.MaxAccumulatedScore:N0} points — nothing more to earn here. Stopping.");
             Stop();
+            _autoLogout.Schedule($"{jobName} reached {_config.MaxAccumulatedScore:N0} score cap");
             return;
+        }
+
+        // Don't re-enter the Diadem for fishing if we're completely out of bait.
+        if (_config.Mode == GatheringMode.Fishing)
+        {
+            var baitCount = ItemHelper.BaitCountForHole(_fishHole, out var baitName);
+            if (baitCount == 0)
+            {
+                Plugin.ChatGui.PrintError(
+                    $"[DiademGatherer] Out of {baitName} — not re-entering the Diadem. Stopping.");
+                Stop();
+                _autoLogout.Schedule($"out of {baitName}");
+                return;
+            }
         }
 
         if (_config.EnableRepair)
@@ -433,6 +458,7 @@ public sealed partial class RouteManager
                     if (tabScore >= 0)
                     {
                         _gatherScoreByTab[_certTab] = tabScore;
+                        _config.RecordScore(CertTabJob(_certTab), tabScore);
                         if (_config.EnableScoreCap && tabScore >= _config.MaxAccumulatedScore)
                         {
                             Plugin.ChatGui.Print(

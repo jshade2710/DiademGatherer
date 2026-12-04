@@ -31,9 +31,10 @@ public enum BotState
 
 public sealed partial class RouteManager : IDisposable
 {
-    private readonly NavmeshIPC     _nav;
-    private readonly AutoHookIPC    _autoHook;
-    private readonly Configuration  _config;
+    private readonly NavmeshIPC        _nav;
+    private readonly AutoHookIPC       _autoHook;
+    private readonly Configuration     _config;
+    private readonly AutoLogoutManager _autoLogout;
 
     private BotState _state        = BotState.Idle;
     private DateTime _stateEntered = DateTime.UtcNow;
@@ -211,13 +212,14 @@ public sealed partial class RouteManager : IDisposable
         }
     }
 
-    public RouteManager(NavmeshIPC nav, AutoHookIPC autoHook, Configuration config, SkillCaster skills)
+    public RouteManager(NavmeshIPC nav, AutoHookIPC autoHook, Configuration config, SkillCaster skills, AutoLogoutManager autoLogout)
     {
-        _nav      = nav;
-        _autoHook = autoHook;
-        _config = config;
-        _skills = skills;
-        _shop   = new ShopRunner(config, nav);
+        _nav        = nav;
+        _autoHook   = autoHook;
+        _config     = config;
+        _skills     = skills;
+        _autoLogout = autoLogout;
+        _shop       = new ShopRunner(config, nav);
 
         // Node-interaction refusals arrive as error toasts, not return values —
         // this is how GBR learns it must force a landing instead of retrying.
@@ -229,6 +231,7 @@ public sealed partial class RouteManager : IDisposable
     public void Start()
     {
         if (_running) return;
+        _autoLogout.Cancel();
         if (OtherBotRunning?.Invoke() == true)
         {
             Plugin.ChatGui.PrintError("[DiademGatherer] Stop the Crafting/Shop loop before starting a route.");

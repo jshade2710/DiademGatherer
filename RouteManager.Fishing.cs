@@ -1274,6 +1274,7 @@ public sealed partial class RouteManager
                 Plugin.ChatGui.PrintError(
                     "[DiademGatherer] Out of bait (or no bait equipped) — restock/equip bait and start again. Stopping.");
                 Stop();
+                _autoLogout.Schedule("out of bait");
                 return;
             }
 
@@ -1474,6 +1475,17 @@ public sealed partial class RouteManager
                 Plugin.Log.Information(
                     $"+{gained} {_fishHole.TargetFish} " +
                     $"({_fishCaught} this instance, ~{_fishCaught * _fishHole.PointsEach:N0} pts).");
+            }
+
+            // If our line is out of the water and we have 0 bait left, stop cleanly
+            // instead of sitting idle or reinstancing with no bait.
+            if (!Plugin.Condition[ConditionFlag.Fishing]
+                && ItemHelper.BaitCountForHole(_fishHole, out var baitName) == 0)
+            {
+                Plugin.ChatGui.PrintError($"[DiademGatherer] Out of {baitName} — stopping.");
+                Stop();
+                _autoLogout.Schedule($"out of {baitName}");
+                return;
             }
         }
 

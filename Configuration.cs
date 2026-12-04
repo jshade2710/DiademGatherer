@@ -301,6 +301,27 @@ public class Configuration : IPluginConfiguration
     // Repeat the Cycle indefinitely. If false, the route runs LeadIn + one Cycle.
     public bool LoopRoute { get; set; } = true;
 
+    // Last-read Firmament accumulated score per ClassJob.RowId (8..15 crafters,
+    // 16 MIN, 17 BTN, 18 FSH) — persisted so progress bars and cap badges
+    // survive reloads/restarts without waiting for the next turn-in.
+    public Dictionary<uint, int> LastKnownScores { get; set; } = new();
+
+    public int GetLastKnownScore(uint jobId)
+        => LastKnownScores.TryGetValue(jobId, out var s) ? s : -1;
+
+    public void RecordScore(uint jobId, int score)
+    {
+        if (jobId == 0 || score < 0) return;
+        if (LastKnownScores.TryGetValue(jobId, out var prev) && prev == score) return;
+        LastKnownScores[jobId] = score;
+        Save();
+    }
+
+    // Auto-logout after an unattended run finishes due to running out of bait,
+    // hitting the 500k (or configured) score cap, or running out of crafts.
+    public bool AutoLogoutOnFinish     { get; set; } = false;
+    public int  AutoLogoutDelayMinutes { get; set; } = 5;
+
     // ── Recorded-node helpers ───────────────────────────────────────────────────
 
     public bool TryGetNode(string routeName, string label, out Vector3 pos)

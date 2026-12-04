@@ -690,4 +690,32 @@ public static unsafe class GameUiHelper
         me->SetRotation(headingRadians);
         return true;
     }
+
+    // Trigger the game's built-in "Log Out" main command (row 23 fallback).
+    private static uint _logoutCommandId;
+
+    public static bool TriggerLogout()
+    {
+        if (_logoutCommandId == 0)
+        {
+            _logoutCommandId = 23; // standard MainCommand row for "Log Out"
+            try
+            {
+                foreach (var row in Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.MainCommand>())
+                {
+                    if (string.Equals(row.Name.ExtractText(), "Log Out", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _logoutCommandId = row.RowId;
+                        break;
+                    }
+                }
+            }
+            catch { /* keep fallback 23 */ }
+        }
+
+        var ui = UIModule.Instance();
+        if (ui == null) return false;
+        ui->ExecuteMainCommand(_logoutCommandId);
+        return true;
+    }
 }

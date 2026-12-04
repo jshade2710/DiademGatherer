@@ -23,9 +23,10 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IChatGui               ChatGui         { get; private set; } = null!;
     [PluginService] internal static IToastGui              ToastGui        { get; private set; } = null!;
 
-    public Configuration   Configuration   { get; private set; }
-    public RouteManager    RouteManager    { get; private set; }
-    public CraftingManager CraftingManager { get; private set; }
+    public Configuration     Configuration   { get; private set; }
+    public RouteManager      RouteManager    { get; private set; }
+    public CraftingManager   CraftingManager { get; private set; }
+    public AutoLogoutManager AutoLogout      { get; private set; }
 
     private readonly NavmeshIPC    _navmesh;
     private readonly ArtisanIPC    _artisan;
@@ -56,8 +57,9 @@ public sealed class Plugin : IDalamudPlugin
         _artisan  = new ArtisanIPC(PluginInterface);
         _autoHook = new AutoHookIPC(PluginInterface);
 
-        RouteManager    = new RouteManager(_navmesh, _autoHook, Configuration, new SkillCaster());
-        CraftingManager = new CraftingManager(_artisan, _navmesh, Configuration);
+        AutoLogout      = new AutoLogoutManager(Configuration);
+        RouteManager    = new RouteManager(_navmesh, _autoHook, Configuration, new SkillCaster(), AutoLogout);
+        CraftingManager = new CraftingManager(_artisan, _navmesh, Configuration, AutoLogout);
         RouteManager.OtherBotRunning    = () => CraftingManager.IsRunning;
         CraftingManager.OtherBotRunning = () => RouteManager.IsRunning;
 
@@ -69,24 +71,52 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi   += OpenMainWindow;
         Framework.Update                       += RouteManager.OnFrameworkUpdate;
         Framework.Update                       += CraftingManager.OnFrameworkUpdate;
+        Framework.Update                       += AutoLogout.OnFrameworkUpdate;
 
         CommandManager.AddHandler("/diadem", new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle the Diadem Gatherer window."
+            HelpMessage = "Toggle the Diadem Gatherer window. Subcommands: start, stop, pause, reinstance."
         });
     }
 
     private void OpenMainWindow() => _mainWindow.IsOpen = true;
 
-    // Everything is driven from the window's own controls; the command toggles it.
-    private void OnCommand(string _, string __) => _mainWindow.Toggle();
+    private void OnCommand(string _, string args)
+    {
+        switch (args.Trim().ToLowerInvariant())
+        {
+            case "":
+                _mainWindow.Toggle();
+                break;
+            case "start":
+                RouteManager.Start();
+                break;
+            case "stop":
+                RouteManager.Stop();
+                CraftingManager.Stop();
+                AutoLogout.Cancel("stopped");
+                break;
+            case "pause":
+                if (RouteManager.IsPaused) RouteManager.Resume();
+                else                       RouteManager.Pause();
+                break;
+            case "reinstance":
+                RouteManager.TriggerReinstance();
+                break;
+            default:
+                ChatGui.Print("[DiademGatherer] Usage: /diadem [start | stop | pause | reinstance]");
+                break;
+        }
+    }
 
     public void Dispose()
     {
+        AutoLogout.Cancel();
         RouteManager.Dispose();
         CraftingManager.Dispose();
         Framework.Update -= RouteManager.OnFrameworkUpdate;
         Framework.Update -= CraftingManager.OnFrameworkUpdate;
+        Framework.Update -= AutoLogout.OnFrameworkUpdate;
         CommandManager.RemoveHandler("/diadem");
         PluginInterface.UiBuilder.Draw         -= _windowSystem.Draw;
         PluginInterface.UiBuilder.OpenConfigUi -= OpenMainWindow;

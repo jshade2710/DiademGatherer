@@ -14,6 +14,9 @@ public sealed class MainWindow : Window
     private GatheringMode _lastGatherMode = GatheringMode.Mining;
     private string        _shopFilter     = "";
     private string?       _lastReportPath;
+    private bool          _compact;
+    private Vector2       _fullSize       = new(760, 540);
+    private bool          _pendingResize;
 
     // Palette (dark slate + warm gold accent, inspired by GBR & RSR)
     private static readonly Vector4 Green     = new(0.35f, 0.90f, 0.48f, 1f);
@@ -66,9 +69,10 @@ public sealed class MainWindow : Window
         }
     }
 
-    private Configuration   Cfg => _plugin.Configuration;
-    private RouteManager    Mgr => _plugin.RouteManager;
-    private CraftingManager Cft => _plugin.CraftingManager;
+    private Configuration     Cfg    => _plugin.Configuration;
+    private RouteManager      Mgr    => _plugin.RouteManager;
+    private CraftingManager   Cft    => _plugin.CraftingManager;
+    private AutoLogoutManager Logout => _plugin.AutoLogout;
 
     // ── Styling & shared helpers ─────────────────────────────────────────────
 
@@ -168,8 +172,36 @@ public sealed class MainWindow : Window
 
     // ── Window root ──────────────────────────────────────────────────────────
 
+    public override void PreDraw()
+    {
+        SizeConstraints = _compact
+            ? new WindowSizeConstraints
+            {
+                MinimumSize = new Vector2(560, Logout.IsPending ? 136 : 96),
+                MaximumSize = new Vector2(1100, Logout.IsPending ? 156 : 116),
+            }
+            : new WindowSizeConstraints
+            {
+                MinimumSize = new Vector2(640, 440),
+                MaximumSize = new Vector2(1100, 1000),
+            };
+    }
+
     public override void Draw()
     {
+        if (_pendingResize)
+        {
+            _pendingResize = false;
+            ImGui.SetWindowSize(_compact
+                ? new Vector2(MathF.Max(_fullSize.X, 640f), Logout.IsPending ? 142f : 102f)
+                : _fullSize);
+        }
+        else if (!_compact)
+        {
+            var cur = ImGui.GetWindowSize();
+            if (cur.Y >= 400f) _fullSize = cur;
+        }
+
         ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 5f);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 6f);
         ImGui.PushStyleVar(ImGuiStyleVar.GrabRounding,  4f);
@@ -180,6 +212,15 @@ public sealed class MainWindow : Window
         try
         {
             DrawTopHeader();
+
+            if (Logout.IsPending)
+            {
+                ImGui.Spacing();
+                DrawAutoLogoutBanner();
+            }
+
+            if (_compact) return;
+
             ImGui.Spacing();
 
             var avail = ImGui.GetContentRegionAvail();
@@ -217,6 +258,27 @@ public sealed class MainWindow : Window
         }
     }
 
+    private void DrawAutoLogoutBanner()
+    {
+        if (BeginCard("##logout_banner", CardHiBg, Amber))
+        {
+            var rem = Logout.TimeRemaining ?? TimeSpan.Zero;
+            var msg = Logout.IsExecuting
+                ? $"Logging out ({Logout.Reason})…"
+                : $"Auto-logout in {(int)rem.TotalMinutes}m {rem.Seconds:D2}s  ·  {Logout.Reason}";
+            ImGui.TextColored(Amber, msg);
+
+            const float cancelW = 115f;
+            var avail = ImGui.GetContentRegionAvail().X;
+            ImGui.SameLine();
+            var target = ImGui.GetCursorPosX() + avail - cancelW;
+            if (target > ImGui.GetCursorPosX()) ImGui.SetCursorPosX(target);
+            if (AccentButton("Cancel Logout##clout", StopBtn, new Vector2(cancelW, 0)))
+                Logout.Cancel("cancelled by user");
+        }
+        EndCard();
+    }
+
     // ── Persistent Top Status & Action Bar ───────────────────────────────────
 
     private void DrawTopHeader()
@@ -237,8 +299,9 @@ public sealed class MainWindow : Window
                          : terr == DiademData.FirmamentTerritoryId ? "The Firmament"
                          : "Outside Diadem";
 
-            var scrips = ItemHelper.ScripCount();
+            var scrips   = ItemHelper.ScripCount();
             var scripStr = scrips >= 0 ? $"Scrips: {scrips:N0}/10k" : "Scrips: —";
+            var freeBags = ItemHelper.FreeInventorySlots();
 
             if (Mgr.IsRunning)
             {
@@ -259,7 +322,9 @@ public sealed class MainWindow : Window
             {
                 pillText  = "CRAFTING";
                 pillColor = Green;
-                line1     = $"{Cft.StatusLabel}  ({Cft.CurrentGoalName})";
+                line1     = Cft.CurrentGoalName == "—"
+                    ? Cft.StatusLabel
+                    : $"{Cft.StatusLabel}  ({Cft.CurrentGoalName})";
                 line2     = $"{zoneName}  ·  {scripStr}";
             }
             else
@@ -286,18 +351,24 @@ public sealed class MainWindow : Window
             ImGui.BeginGroup();
             ImGui.TextUnformatted(line1);
             ImGui.TextDisabled(line2);
+            if (freeBags >= 0)
+            {
+                ImGui.SameLine(0, 6);
+                var bagCol = freeBags < 5 ? Red : (freeBags < 15 ? Amber : Gray);
+                ImGui.TextColored(bagCol, $"·  Bags: {freeBags} free");
+            }
             ImGui.EndGroup();
 
-            // Right: Compact Instance Timer + Quick Action button(s)
-            const float rightBlockW = 240f;
+            // Right: Compact Instance Timer + Quick Action button(s) + Mini toggle
+            var rightBlockW = Mgr.IsRunning ? 335f : 275f;
             var rightX = ImGui.GetWindowWidth() - rightBlockW - 12f;
-            if (rightX > ImGui.GetCursorPosX() + 180f)
+            if (rightX > ImGui.GetCursorPosX() + 140f)
             {
                 ImGui.SameLine();
                 ImGui.SetCursorPos(new Vector2(rightX, 8f));
                 ImGui.BeginGroup();
 
-                // Instance timer mini readout (left half of right block)
+                // Instance timer mini readout
                 ImGui.BeginGroup();
                 var elapsed = Mgr.InstanceElapsed;
                 var limit   = TimeSpan.FromMinutes(Cfg.ReinstanceMinutes);
@@ -309,34 +380,46 @@ public sealed class MainWindow : Window
                     var frac = limit.TotalSeconds > 0 ? (float)(e.TotalSeconds / limit.TotalSeconds) : 0f;
                     ImGui.PushStyleColor(ImGuiCol.PlotHistogram, col);
                     ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.07f, 0.08f, 0.10f, 1f));
-                    ImGui.ProgressBar(Math.Clamp(frac, 0f, 1f), new Vector2(115, 6), "");
+                    ImGui.ProgressBar(Math.Clamp(frac, 0f, 1f), new Vector2(105, 6), "");
                     ImGui.PopStyleColor(2);
                 }
                 else
                 {
                     ImGui.TextDisabled("Instance: —");
                     ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.07f, 0.08f, 0.10f, 1f));
-                    ImGui.ProgressBar(0f, new Vector2(115, 6), "");
+                    ImGui.ProgressBar(0f, new Vector2(105, 6), "");
                     ImGui.PopStyleColor();
                 }
                 ImGui.EndGroup();
 
-                ImGui.SameLine(0, 10);
+                ImGui.SameLine(0, 8);
 
-                // Quick Stop / Start button
+                // Quick Pause / Stop / Start buttons
                 ImGui.SetCursorPosY(11f);
                 if (Mgr.IsRunning)
                 {
-                    if (AccentButton("Stop##hdrstop", StopBtn, new Vector2(105, 30))) Mgr.Stop();
+                    if (Mgr.IsPaused) { if (AccentButton("Resume##hdrres", GoBtn, new Vector2(68, 30)))   Mgr.Resume(); }
+                    else              { if (AccentButton("Pause##hdrpau",  WarnBtn, new Vector2(68, 30))) Mgr.Pause();  }
+                    ImGui.SameLine(0, 5);
+                    if (AccentButton("Stop##hdrstop", StopBtn, new Vector2(68, 30))) Mgr.Stop();
                 }
                 else if (Cft.IsRunning)
                 {
-                    if (AccentButton("Stop##hdrcstop", StopBtn, new Vector2(105, 30))) Cft.Stop();
+                    if (AccentButton("Stop##hdrcstop", StopBtn, new Vector2(96, 30))) Cft.Stop();
                 }
                 else
                 {
-                    DrawHeaderStartButton(new Vector2(105, 30));
+                    DrawHeaderStartButton(new Vector2(96, 30));
                 }
+
+                ImGui.SameLine(0, 5);
+                if (ImGui.Button(_compact ? "Full##mini" : "Mini##mini", new Vector2(46, 30)))
+                {
+                    _compact       = !_compact;
+                    _pendingResize = true;
+                }
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(_compact ? "Expand full window" : "Collapse to compact status bar");
 
                 ImGui.EndGroup();
             }
@@ -677,7 +760,20 @@ public sealed class MainWindow : Window
             ImGui.SameLine(0, 12);
             ImGui.TextUnformatted($"{hole.SpotName}  ·  {hole.PointsEach} pts / {hole.ScripsEach} scrips");
 
-            ImGui.TextDisabled($"Target: {hole.TargetFish}  ·  Bait: {hole.Bait}");
+            ImGui.TextDisabled($"Target: {hole.TargetFish}");
+            var baitCount = ItemHelper.BaitCountForHole(hole, out var baitLabel);
+            if (baitCount >= 0)
+            {
+                var baitCol = baitCount == 0 ? Red : (baitCount < 20 ? Amber : Green);
+                ImGui.TextColored(baitCol,
+                    baitCount == 0
+                        ? $"{baitLabel}: 0 — restock bait!"
+                        : $"{baitLabel}: {baitCount:N0} in bags");
+            }
+            else
+            {
+                ImGui.TextDisabled($"Bait: {hole.Bait}");
+            }
             ImGui.TextDisabled($"Tug: {hole.Tug} ({hole.BiteWindow})  ·  {hole.UmbralWeather}: {hole.UmbralFish}");
         }
         EndCard();
@@ -1508,6 +1604,29 @@ public sealed class MainWindow : Window
                 ImGui.SetNextItemWidth(220);
                 int max = Cfg.MaxAccumulatedScore;
                 if (ImGui.SliderInt("##maxscore", ref max, 100_000, 1_000_000, "Cap: %d")) Cfg.MaxAccumulatedScore = max;
+                if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
+            }
+        }
+        EndCard();
+
+        ImGui.Spacing();
+
+        if (BeginCard("##set_logout"))
+        {
+            CardHeader("Auto-Logout", Cfg.AutoLogoutOnFinish ? $"After {Cfg.AutoLogoutDelayMinutes} min" : "Disabled",
+                       Cfg.AutoLogoutOnFinish ? Amber : Gray);
+
+            Toggle("Log out when finished (out of bait, 500k cap, or out of crafts)",
+                () => Cfg.AutoLogoutOnFinish, v => Cfg.AutoLogoutOnFinish = v,
+                "When a run stops because bait ran out, the class hit its score cap, or no crafts remain,\n"
+                + "wait the delay below, leave the Diadem if inside, and log out to the title screen.");
+
+            if (Cfg.AutoLogoutOnFinish)
+            {
+                ImGui.SetNextItemWidth(240);
+                int delay = Cfg.AutoLogoutDelayMinutes;
+                if (ImGui.SliderInt("##logoutdelay", ref delay, 1, 30, "Wait %d min before logout"))
+                    Cfg.AutoLogoutDelayMinutes = delay;
                 if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
             }
         }

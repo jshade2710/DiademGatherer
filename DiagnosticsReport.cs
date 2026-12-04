@@ -103,6 +103,8 @@ public static class DiagnosticsReport
         sb.AppendLine($"shopping           : {cfg.EnableShopping} (spend at {cfg.ScripDumpAt})");
         sb.AppendLine($"repair             : {cfg.EnableRepair} (below {cfg.RepairThreshold}%)");
         sb.AppendLine($"auto-reinstance    : {cfg.AutoReinstance} ({cfg.ReinstanceMinutes} min)");
+        sb.AppendLine($"auto-logout        : {cfg.AutoLogoutOnFinish} ({cfg.AutoLogoutDelayMinutes} min)");
+        sb.AppendLine($"free bag slots     : {ItemHelper.FreeInventorySlots()}");
         sb.AppendLine($"loop route         : {cfg.LoopRoute}");
         sb.AppendLine($"score cap          : {(cfg.EnableScoreCap ? cfg.MaxAccumulatedScore.ToString("N0") : $"disabled ({cfg.MaxAccumulatedScore:N0})")}");
         sb.AppendLine($"learned spots      : {cfg.LearnedNodeSpotSets.Count} nodes");

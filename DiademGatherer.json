@@ -8,5 +8,5 @@
   "Tags": [ "diadem", "gathering", "mining", "botany", "fishing", "firmament", "automation" ],
   "LoadRequiredState": 0,
   "CanUnloadAsync": false,
-  "IconUrl": ""
+  "IconUrl": "https://raw.githubusercontent.com/jshade2710/DiademGatherer/main/icon.png"
 }
