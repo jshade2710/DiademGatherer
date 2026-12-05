@@ -253,8 +253,8 @@ public static class DiademData
     // Sweatfish is the default: at 3450+ gathering a Triple Hook lands seven of
     // them, and unlike the mooch-based holes it needs no predator fish, which
     // makes it both the highest-throughput option and much the most reliable one
-    // to automate. Ships with three verified standing points (main + 2 shuffles)
-    // along Blustery Cloudtop so no manual recording is needed.
+    // to automate. Ships with nine verified standing points along Blustery
+    // Cloudtop so fishers spread out randomly without needing manual recording.
     public static readonly FishingHole Sweatfish = new(
         Label: "Sweatfish", SpotName: "Blustery Cloudtop",
         TargetFish: "Grade 4 Artisanal Skybuilders' Sweatfish",
@@ -263,9 +263,15 @@ public static class DiademData
         UmbralFish: "Artisanal Marrella (512 pts)", UmbralWeather: "Umbral Duststorms",
         BuiltInStands: new SavedVector3[]
         {
+            new(new Vector3(540.52045f, 190.90282f, -553.66406f), heading: -2.727934f,  verified: true),
+            new(new Vector3(536.887f,   190.97827f, -551.0004f),  heading: -2.022122f,  verified: true),
             new(new Vector3(535.60706f, 191.0074f,  -548.8586f),  heading: -1.9634957f, verified: true),
+            new(new Vector3(534.3377f,  191.78662f, -538.2682f),  heading: -2.0493531f, verified: true),
             new(new Vector3(529.71796f, 192.27776f, -532.15894f), heading: -2.3561947f, verified: true),
+            new(new Vector3(528.031f,   192.27928f, -530.9565f),  heading: -2.512475f,  verified: true),
+            new(new Vector3(520.1654f,  193.21355f, -524.278f),   heading: -1.9467235f, verified: true),
             new(new Vector3(519.66895f, 193.37624f, -522.6303f),  heading: -1.9634957f, verified: true),
+            new(new Vector3(519.2435f,  193.81482f, -518.65344f), heading: -1.7728882f, verified: true),
         });
 
     public static readonly FishingHole LightningChaser = new(

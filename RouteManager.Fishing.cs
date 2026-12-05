@@ -50,7 +50,7 @@ public sealed partial class RouteManager
     // or mount, plus a hard cap so an unexpected condition state never blocks.
     private static readonly TimeSpan FishQuitPressSpacing = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan FishQuitSettle       = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan FishQuitMaxWait      = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan FishQuitMaxWait      = TimeSpan.FromSeconds(25);
 
     // No horizontal progress for this long means the flight is wedged against
     // geometry rather than flying.
@@ -81,6 +81,9 @@ public sealed partial class RouteManager
     private float    _fishBestH       = float.MaxValue;
     private DateTime _fishStallSince  = DateTime.MinValue;
     private int      _fishApproachTries;
+    private int      _fishLandTries;
+    private Vector3? _fishLandSpot;       // flat inland point when the cliff rim refuses dismount
+    private DateTime _fishLandSpotSince = DateTime.MinValue;
     private bool     _fishWasAirborne;    // for spotting the touch-down
     private DateTime _fishLandedAt    = DateTime.MinValue;
     private DateTime _fishInPosSince  = DateTime.MinValue;
@@ -112,6 +115,7 @@ public sealed partial class RouteManager
     private Vector3? _fishStand;
     private Vector3? _fishShiftFrom;   // set during a shuffle; null otherwise
     private int      _fishStandIndex;
+    private int      _fishPrevStandIndex;
     private int      _fishRepositions;
     private DateTime _fishSettledAt = DateTime.MinValue;
     private int      _fishMainSpotRotations;
@@ -121,8 +125,8 @@ public sealed partial class RouteManager
     private static readonly TimeSpan FishShiftAbandon = TimeSpan.FromSeconds(35);
 
     // Under this, prefer walking on foot; escalate to flight only if obstructed.
-    // 35y covers the 30.7y Blustery Cloudtop Stand 2 → Stand 0 return on foot.
-    private const float FishWalkUnder = 35f;
+    // 45y covers the full ~41y span of Blustery Cloudtop stands on foot.
+    private const float FishWalkUnder = 45f;
     private const float FishWalkMaxV  = 10f;
 
     // Minimum time settled before a drift check may bail out again.
@@ -188,9 +192,10 @@ public sealed partial class RouteManager
         _fishMainSpotRotations = 0;
         ResetFishApproach();
 
-        _fishStandIndex    = 0;
-        _fishStand         = null;
-        _fishShiftFrom     = null;
+        _fishStandIndex     = PickNextStandIndex(excludeIndex: null);
+        _fishPrevStandIndex = _fishStandIndex;
+        _fishStand          = null;
+        _fishShiftFrom      = null;
         _fishSettledAt     = DateTime.MinValue;
         _fishRepositions   = 0;
         _fishKickAt        = DateTime.MinValue;
@@ -215,6 +220,9 @@ public sealed partial class RouteManager
         _fishNavRetryAt    = DateTime.MinValue;
         _fishGroundLeg     = 0;
         _fishLandPressAt   = DateTime.MinValue;
+        _fishLandTries     = 0;
+        _fishLandSpot      = null;
+        _fishLandSpotSince = DateTime.MinValue;
         _fishBestH         = float.MaxValue;
         _fishStallSince    = DateTime.UtcNow;
         _fishInPosSince    = DateTime.MinValue;
@@ -309,22 +317,31 @@ public sealed partial class RouteManager
 
     // ── Standing positions ─────────────────────────────────────────────────────
 
+    private int BuiltInStandCount => _fishHole.BuiltInStands?.Count ?? 0;
+
+    private bool IsBuiltInStand(int index)
+        => BuiltInStandCount > 0 && index >= 0 && index < BuiltInStandCount;
+
+    // Maps a unified stand index into Configuration's 0=main, 1..N=shuffle space.
+    private int ConfigStandIndex(int index)
+        => BuiltInStandCount > 0 ? 1 + (index - BuiltInStandCount) : index;
+
     private int StandCount
-        => _fishHole.BuiltInStands is { Count: > 0 } builtIn
-            ? builtIn.Count
+        => BuiltInStandCount > 0
+            ? BuiltInStandCount
             : 1 + _config.GetShufflePoints(_fishHole.Label).Count;
 
     private SavedVector3? GetStandMetadata(int index)
     {
-        if (_fishHole.BuiltInStands is { Count: > 0 } builtIn)
-            return builtIn[Math.Max(0, index) % builtIn.Count];
+        if (BuiltInStandCount > 0)
+            return _fishHole.BuiltInStands![Math.Max(0, index) % BuiltInStandCount];
         return _config.GetStandMetadata(_fishHole.Label, index);
     }
 
     private Vector3 StandPoint(int index)
     {
-        if (_fishHole.BuiltInStands is { Count: > 0 } builtIn)
-            return builtIn[Math.Max(0, index) % builtIn.Count].ToVector3();
+        if (BuiltInStandCount > 0)
+            return _fishHole.BuiltInStands![Math.Max(0, index) % BuiltInStandCount].ToVector3();
 
         if (index <= 0)
         {
@@ -339,6 +356,37 @@ public sealed partial class RouteManager
         if (points.Count == 0) return _fishSpot!.Value;
 
         return points[(index - 1) % points.Count];
+    }
+
+    // Pick a random stand (excluding `excludeIndex` when alternatives exist),
+    // preferring stands at least `minSep` yalms from `minDistFrom` so wariness
+    // shuffles actually move well down the ledge.
+    private int PickNextStandIndex(int? excludeIndex, Vector3? minDistFrom = null, float minSep = 0f)
+    {
+        var count = StandCount;
+        if (count <= 1) return 0;
+
+        var candidates = new List<(int Index, float FromDist)>(count);
+        for (var i = 0; i < count; i++)
+        {
+            if (excludeIndex.HasValue && i == excludeIndex.Value) continue;
+            var hasPos = BuiltInStandCount > 0 || _fishSpot != null;
+            var fDist  = (hasPos && minDistFrom.HasValue)
+                ? Vector2.Distance(
+                    new Vector2(StandPoint(i).X, StandPoint(i).Z),
+                    new Vector2(minDistFrom.Value.X, minDistFrom.Value.Z))
+                : float.MaxValue;
+            candidates.Add((i, fDist));
+        }
+        if (candidates.Count == 0) return 0;
+
+        if (minSep > 0f)
+        {
+            var farEnough = candidates.Where(c => c.FromDist >= minSep).ToList();
+            if (farEnough.Count > 0) candidates = farEnough;
+        }
+
+        return candidates[Random.Shared.Next(candidates.Count)].Index;
     }
 
     private bool _warnedNoShufflePoints;
@@ -359,8 +407,10 @@ public sealed partial class RouteManager
             return;
         }
 
-        _fishStandIndex = (_fishStandIndex + 1) % StandCount;
-        _fishStand      = StandPoint(_fishStandIndex);
+        var currentPos = Plugin.ObjectTable.LocalPlayer?.Position ?? StandPoint(_fishStandIndex);
+        _fishPrevStandIndex = _fishStandIndex;
+        _fishStandIndex     = PickNextStandIndex(excludeIndex: _fishStandIndex, minDistFrom: currentPos, minSep: 10f);
+        _fishStand          = StandPoint(_fishStandIndex);
         _fishRepositions++;
 
         _fishShiftFrom = Plugin.ObjectTable.LocalPlayer?.Position;
@@ -464,8 +514,12 @@ public sealed partial class RouteManager
 
                 if (DateTime.UtcNow >= _fishQuitPressAt)
                 {
-                    var sent = SkillCaster.TryQuitFishing();
-                    Plugin.Log.Debug($"Putting rod away before moving (Quit sent={sent}).");
+                    // Quit (299) is disabled while a line is in the water — pull
+                    // the line in with Hook (296) first, then Quit once idle.
+                    var quitSent = SkillCaster.TryQuitFishing();
+                    var hookSent = !quitSent && Plugin.Condition[ConditionFlag.Fishing]
+                                && SkillCaster.TryHookLine();
+                    Plugin.Log.Debug($"Putting rod away before moving (Quit={quitSent}, Hook={hookSent}).");
                     _fishQuitPressAt = DateTime.UtcNow + FishQuitPressSpacing;
                 }
                 return;
@@ -512,7 +566,7 @@ public sealed partial class RouteManager
                                $"{FishShiftAbandon.TotalSeconds:F0}s — abandoning this shuffle and " +
                                "carrying on fishing where we are.");
             _fishShiftFrom  = null;
-            _fishStandIndex = (_fishStandIndex - 1 + StandCount) % StandCount;
+            _fishStandIndex = _fishPrevStandIndex;
             _fishStand      = StandPoint(_fishStandIndex);
             EnterFishingActive();
             return;
@@ -541,8 +595,41 @@ public sealed partial class RouteManager
             return;
         }
 
-        // Still further than exact arrival (or out of vertical range): walk or fly in.
-        if (hSep > FishExactArriveH || vSep > FishArriveV)
+        // Recovering from an unlandable cliff rim: fly to the flat inland point,
+        // dismount there, then walk the last few yalms onto the rim.
+        if (_fishLandSpot.HasValue)
+        {
+            if (!mounted && !inFlight)
+            {
+                _fishLandSpot  = null;
+                _fishNavIssued = false;
+            }
+            else if (DateTime.UtcNow - _fishLandSpotSince > TimeSpan.FromSeconds(10))
+            {
+                _fishLandSpot  = null;
+                _fishNavIssued = false;
+            }
+            else
+            {
+                if (!navBusy && DateTime.UtcNow >= _fishLandPressAt)
+                {
+                    SkillCaster.ForceDismount();
+                    _fishLandPressAt = DateTime.UtcNow + FishLandPressSpacing;
+                }
+                return;
+            }
+        }
+
+        // Still further than arrival (or out of vertical range): walk or fly in.
+        // Note: when airborne and vnavmesh has finished its flight within
+        // FishArriveH (2.5y), fall through to land first rather than re-issuing
+        // a direct flight with range 1.5y that immediately no-ops.
+        var needApproach = (!mounted && !inFlight)
+            ? (hSep > FishExactArriveH || vSep > FishArriveV)
+            : (navBusy ? (hSep > FishExactArriveH || vSep > FishArriveV)
+                       : (hSep > FishArriveH || vSep > FishArriveV));
+
+        if (needApproach)
         {
             // Already parked within FishArriveH on foot and waiting out
             // FishLandingSettle or FishOnSpotGrace — don't re-issue a walk
@@ -679,11 +766,41 @@ public sealed partial class RouteManager
             if (navBusy) { _nav.Stop(); _fishNavIssued = false; }
             if (DateTime.UtcNow >= _fishLandPressAt)
             {
+                // Hovering right over a cliff rim can make FFXIV refuse dismount.
+                // After a few failed presses while still InFlight, step ~4.5y
+                // inland onto flat ground, dismount there, and walk onto the rim.
+                if (inFlight && _fishLandTries >= 5)
+                {
+                    _fishLandTries = 0;
+                    var meta    = GetStandMetadata(_fishStandIndex);
+                    var inland  = meta?.Heading is { } h
+                        ? -HeadingForward(h)
+                        : Vector2.Normalize(new Vector2(player.Position.X - spot.X, player.Position.Z - spot.Z));
+                    if (float.IsNaN(inland.X) || inland.LengthSquared() < 0.01f)
+                        inland = new Vector2(1f, 0f);
+
+                    var backProbe = new Vector3(spot.X + inland.X * 4.5f, spot.Y, spot.Z + inland.Y * 4.5f);
+                    var flatSpot  = _nav.NearestPoint(backProbe, 2.5f, 4f) ?? _nav.PointOnFloor(backProbe, 4f);
+                    if (flatSpot.HasValue)
+                    {
+                        Plugin.Log.Information(
+                            $"Cliff rim refused landing — stepping inland to <{flatSpot.Value.X:F1}, {flatSpot.Value.Y:F1}, {flatSpot.Value.Z:F1}> to dismount.");
+                        _fishLandSpot      = flatSpot.Value;
+                        _fishLandSpotSince = DateTime.UtcNow;
+                        _nav.MoveCloseTo(flatSpot.Value, fly: true, range: 1.0f);
+                        _fishNavIssued   = true;
+                        _fishLandPressAt = DateTime.UtcNow + TimeSpan.FromMilliseconds(800);
+                        return;
+                    }
+                }
+
                 SkillCaster.ForceDismount();
+                if (inFlight) _fishLandTries++;
                 _fishLandPressAt = DateTime.UtcNow + FishLandPressSpacing;
             }
             return;
         }
+        _fishLandTries = 0;
 
         // Within FishExactArriveH on foot — stop any residual path so we can
         // square up to the water cleanly.
@@ -1304,8 +1421,8 @@ public sealed partial class RouteManager
                 // Whatever heading was cached for this spot didn't work; clear
                 // its verified flag so next visit re-solves fresh (built-in
                 // stands are immutable truth and aren't overwritten).
-                if (!_fishHole.HasBuiltInStands)
-                    _config.InvalidateFishingHeading(_fishHole.Label, _fishStandIndex);
+                if (!IsBuiltInStand(_fishStandIndex))
+                    _config.InvalidateFishingHeading(_fishHole.Label, ConfigStandIndex(_fishStandIndex));
 
                 if (_fishStandIndex != 0)
                 {
@@ -1511,11 +1628,12 @@ public sealed partial class RouteManager
                 if (Plugin.ObjectTable.LocalPlayer is { } lp)
                 {
                     _fishCurrentHeading = lp.Rotation;
-                    var learned = !_fishHole.HasBuiltInStands
-                               && _config.RememberWorkingFishingStand(
-                                      _fishHole.Label, _fishStandIndex, lp.Position, lp.Rotation,
-                                      updatePos: _fishInchedThisStay);
-                    if (_fishInchedThisStay && !_fishHole.HasBuiltInStands)
+                    var isCustom = !IsBuiltInStand(_fishStandIndex);
+                    var learned  = isCustom
+                                && _config.RememberWorkingFishingStand(
+                                       _fishHole.Label, ConfigStandIndex(_fishStandIndex), lp.Position, lp.Rotation,
+                                       updatePos: _fishInchedThisStay);
+                    if (_fishInchedThisStay && isCustom)
                     {
                         _fishStand = lp.Position;
                         if (_fishStandIndex == 0) _fishSpot = lp.Position;

@@ -101,7 +101,8 @@ public sealed partial class RouteManager
                 || _runMode == GatheringMode.Fishing
                 || Plugin.ObjectTable.LocalPlayer?.ClassJob.RowId == SkillCaster.FisherJobId)
             {
-                SkillCaster.TryQuitFishing();
+                if (!SkillCaster.TryQuitFishing() && Plugin.Condition[ConditionFlag.Fishing])
+                    SkillCaster.TryHookLine();
             }
             else if (GameUiHelper.GatheringOpen())
             {

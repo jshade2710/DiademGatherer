@@ -97,9 +97,10 @@ public sealed class AutoLogoutManager
         // Cannot log out while inside the Diadem — leave the duty first.
         if (Plugin.ClientState.TerritoryType == DiademData.DiademTerritoryId)
         {
-            if (Plugin.Condition[ConditionFlag.Fishing])
+            if (Plugin.Condition[ConditionFlag.Fishing] || Plugin.Condition[ConditionFlag.Gathering])
             {
-                SkillCaster.TryQuitFishing();
+                if (!SkillCaster.TryQuitFishing() && Plugin.Condition[ConditionFlag.Fishing])
+                    SkillCaster.TryHookLine();
                 return;
             }
             if (GameUiHelper.GatheringOpen())

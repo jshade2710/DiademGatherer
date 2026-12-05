@@ -24,9 +24,10 @@ public sealed class SkillCaster
     public const uint GeneralActionMountRoulette = 9;
     public const uint GeneralActionDismount      = 23;
 
-    // Fisher's "Quit" action (reels in and puts the rod away). Hard-coded by ID
-    // so it works regardless of client language.
-    public const uint QuitFishingActionId        = 299;
+    // Fisher's "Hook" (reels in a cast line) and "Quit" (puts the rod away).
+    // Hard-coded by ID so they work regardless of client language.
+    public const uint HookActionId        = 296;
+    public const uint QuitFishingActionId = 299;
 
     private static readonly string[] MinBurst =
         { "King's Yield II", "Nald'thal's Tidings", "Mountaineer's Gift II", "Mountaineer's Gift I" };
@@ -124,9 +125,20 @@ public sealed class SkillCaster
         am->UseAction(ActionType.GeneralAction, GeneralActionDismount);
     }
 
-    // Reel in and put away the fishing rod so the character is free to walk,
-    // mount, or leave the duty. While a line is out (or in post-catch stance),
-    // movement and mounting are locked until Quit completes.
+    // Reel in an active fishing line (Hook, 296). Quit (299) is greyed out
+    // while a line is in the water — Hook pulls the line back in first so Quit
+    // becomes usable immediately instead of waiting for a bite to time out.
+    public static unsafe bool TryHookLine()
+    {
+        var am = ActionManager.Instance();
+        if (am == null || am->GetActionStatus(ActionType.Action, HookActionId) != 0)
+            return false;
+        return am->UseAction(ActionType.Action, HookActionId);
+    }
+
+    // Put away the fishing rod (Quit, 299) so the character is free to walk,
+    // mount, or leave the duty. While in fishing stance (Gathering), mounting
+    // is locked until Quit completes.
     public static unsafe bool TryQuitFishing()
     {
         var am = ActionManager.Instance();

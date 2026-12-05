@@ -1158,7 +1158,7 @@ public sealed class MainWindow : Window
         }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(
             "Stand further down the island where you can still cast into this hole and press this.\n"
-            + "The bot rotates: main spot → spot 1 → spot 2 → … → main spot.");
+            + "Spots are picked randomly on start and wariness shuffles.");
 
         ImGui.SameLine();
         ImGui.TextDisabled(points.Count == 0 ? "none recorded — won't move" : $"{points.Count} recorded");
