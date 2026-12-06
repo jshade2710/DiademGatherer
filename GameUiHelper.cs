@@ -522,6 +522,69 @@ public static unsafe class GameUiHelper
     public static bool ShopBuy(int itemIndex, int quantity)
         => FireCallback("ShopExchangeCurrency", true, 0, itemIndex, quantity);
 
+    // Resolve an item's unfiltered SpecialShop entry index (0..59) from Lumina.
+    // In tabbed ShopExchangeCurrency windows (Enie's Gear/Furnishings), callback
+    // 0 indexes the underlying SpecialShop item table rather than the filtered
+    // tab's visible row, so passing a tab-local row index (e.g. Armor[9]) buys
+    // whatever sits at SpecialShop[9] (Others[9] = Fieldfiend's Costume Coffer).
+    public static int FindSpecialShopItemIndex(string itemName)
+    {
+        var addon = GetAddon("ShopExchangeCurrency");
+        if (addon == null || !addon->IsVisible) return -1;
+
+        var itemId = ItemHelper.ResolveItemId(itemName);
+        if (itemId == 0) return -1;
+
+        var scripId = ItemHelper.ResolveItemId("Skybuilders' Scrip");
+        string? shopTitle = null;
+        if (addon->AtkValuesCount > 0 && addon->AtkValues[0].Type == AtkValueType.String)
+        {
+            try { shopTitle = MemoryHelper.ReadStringNullTerminated((nint)addon->AtkValues[0].String.Value); }
+            catch { /* ignore */ }
+        }
+
+        int fallbackIdx = -1;
+        var sheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.SpecialShop>();
+        foreach (var shop in sheet)
+        {
+            var titleMatches = !string.IsNullOrWhiteSpace(shopTitle)
+                && string.Equals(shop.Name.ExtractText(), shopTitle, StringComparison.OrdinalIgnoreCase);
+
+            for (var i = 0; i < shop.Item.Count; i++)
+            {
+                var entry = shop.Item[i];
+                var receivesItem = false;
+                for (var r = 0; r < entry.ReceiveItems.Count; r++)
+                {
+                    if (entry.ReceiveItems[r].Item.RowId == itemId && entry.ReceiveItems[r].ReceiveCount > 0)
+                    {
+                        receivesItem = true;
+                        break;
+                    }
+                }
+                if (!receivesItem) continue;
+
+                if (titleMatches) return i;
+
+                // Fallback if the addon's title string differs from SpecialShop.Name:
+                // accept an entry whose cost currency is Skybuilders' Scrip.
+                if (fallbackIdx < 0 && scripId != 0)
+                {
+                    for (var c = 0; c < entry.ItemCosts.Count; c++)
+                    {
+                        if (entry.ItemCosts[c].ItemCost.RowId == scripId && entry.ItemCosts[c].CurrencyCost > 0)
+                        {
+                            fallbackIdx = i;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        return fallbackIdx;
+    }
+
     // The "Gear/Furnishings" scrip shop is tabbed (Weapons/Armor/Accessories/
     // Others) and only the active tab's items are exposed to ShopBuy. The tabs
     // are RadioButton components; collect their node IDs in list order.

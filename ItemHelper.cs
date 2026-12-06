@@ -86,6 +86,37 @@ public static class ItemHelper
         return found;
     }
 
+    // Whether a shop SelectYesno confirmation prompt actually names the item we
+    // meant to buy. FFXIV formats prompts with the Item sheet's Singular/Plural
+    // text (e.g. "a pair of Skyworker's bottoms", "24 pots of wide spectrum #1
+    // dye"), so check the display name plus both Lumina forms.
+    public static bool MatchesConfirmText(string itemName, string confirmText)
+    {
+        if (string.IsNullOrWhiteSpace(itemName) || string.IsNullOrWhiteSpace(confirmText))
+            return false;
+
+        if (confirmText.Contains(itemName, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var id = ResolveItemId(itemName);
+        if (id == 0) return false;
+
+        var row = Plugin.DataManager.GetExcelSheet<LuminaItem>().GetRowOrDefault(id);
+        if (row == null) return false;
+
+        var singular = row.Value.Singular.ExtractText();
+        if (!string.IsNullOrEmpty(singular)
+            && confirmText.Contains(singular, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var plural = row.Value.Plural.ExtractText();
+        if (!string.IsNullOrEmpty(plural)
+            && confirmText.Contains(plural, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
+    }
+
     private static readonly InventoryType[] PlayerBags =
     {
         InventoryType.Inventory1, InventoryType.Inventory2,

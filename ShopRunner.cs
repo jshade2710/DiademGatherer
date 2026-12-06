@@ -149,7 +149,15 @@ public sealed class ShopRunner
             return false;
         }
 
-        var idx = GameUiHelper.FindShopItemIndex(goal.ItemName);
+        // Tabbed shops (Gear and Furniture) index callback 0 against the
+        // unfiltered SpecialShop table rather than the active tab's visible
+        // rows — resolve the SpecialShop entry index first so Armor items don't
+        // collide with Others items at the same row offset.
+        var idx = _current == 1
+            ? GameUiHelper.FindSpecialShopItemIndex(goal.ItemName)
+            : -1;
+        if (idx < 0)
+            idx = GameUiHelper.FindShopItemIndex(goal.ItemName);
         if (idx < 0)
         {
             // Gear and Furniture is tabbed — the item may be on another category
@@ -244,38 +252,73 @@ public sealed class ShopRunner
             return;
         }
 
-        // "Exchange N skybuilders' scrips…" — the number is the total for the
-        // quantity we asked to buy. With known prices we only ever fire an
-        // affordable quantity, so this is normally a straight Yes.
-        if (ours && _buyQty >= 1 && TryParsePrice(text, out var total))
+        // "Exchange N skybuilders' scrips…" — verify BOTH the item name and
+        // expected price before clicking Yes so an index mismatch can never
+        // spend scrips on the wrong item.
+        if (TryParsePrice(text, out var total))
         {
-            var scrips = ItemHelper.ScripCount();
-            if (total <= scrips)
+            if (!string.IsNullOrEmpty(_buyGoal) && !ItemHelper.MatchesConfirmText(_buyGoal, text))
             {
-                GameUiHelper.ClickYes();
-                CommitBuy();
-                _step = DateTime.UtcNow + TimeSpan.FromSeconds(1.0);
+                GameUiHelper.ClickNo();
+                Plugin.ChatGui.PrintError(
+                    $"[DiademGatherer] Shop offered the wrong item for \"{_buyGoal}\" — declined it. " +
+                    $"(\"{text.Replace('\n', ' ')}\")");
+                Plugin.Log.Warning($"Shop confirm item mismatch for \"{_buyGoal}\": \"{text}\"");
+                _skip.Add(_buyGoal);
+                _buyQty     = 0;
+                _buyQtyCap  = 0;
+                _buyGoalRef = null;
+                _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
                 return;
             }
 
-            // Safety (only reachable for an unknown-price item): can't afford
-            // this many — decline and drop to what the scrips cover.
-            var unit       = Math.Max(1, total / _buyQty);
-            var affordable = scrips / unit;
-            GameUiHelper.ClickNo();
-            if (affordable >= 1)
+            if (ours && _buyQty >= 1)
             {
-                _buyQtyCap = affordable; // TickShopOpen re-fires at this ceiling
+                var knownPrice = ShopCatalog.PriceOf(_buyGoal);
+                if (knownPrice > 0 && total != knownPrice * _buyQty)
+                {
+                    GameUiHelper.ClickNo();
+                    Plugin.ChatGui.PrintError(
+                        $"[DiademGatherer] Price mismatch for {_buyQty}x \"{_buyGoal}\" " +
+                        $"(expected {knownPrice * _buyQty:N0}, shop asked {total:N0}) — declined it.");
+                    Plugin.Log.Warning(
+                        $"Shop confirm price mismatch for {_buyQty}x \"{_buyGoal}\": expected {knownPrice * _buyQty}, got {total}. Prompt: \"{text}\"");
+                    _skip.Add(_buyGoal);
+                    _buyQty     = 0;
+                    _buyQtyCap  = 0;
+                    _buyGoalRef = null;
+                    _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
+                    return;
+                }
+
+                var scrips = ItemHelper.ScripCount();
+                if (total <= scrips)
+                {
+                    GameUiHelper.ClickYes();
+                    CommitBuy();
+                    _step = DateTime.UtcNow + TimeSpan.FromSeconds(1.0);
+                    return;
+                }
+
+                // Safety (only reachable for an unknown-price item): can't afford
+                // this many — decline and drop to what the scrips cover.
+                var unit       = Math.Max(1, total / _buyQty);
+                var affordable = scrips / unit;
+                GameUiHelper.ClickNo();
+                if (affordable >= 1)
+                {
+                    _buyQtyCap = affordable; // TickShopOpen re-fires at this ceiling
+                }
+                else
+                {
+                    Plugin.Log.Information($"Can't afford one \"{_buyGoal}\" ({unit}, have {scrips}) — skipping.");
+                    _skip.Add(_buyGoal);
+                    _buyQty    = 0;
+                    _buyQtyCap = 0;
+                }
+                _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.5);
+                return;
             }
-            else
-            {
-                Plugin.Log.Information($"Can't afford one \"{_buyGoal}\" ({unit}, have {scrips}) — skipping.");
-                _skip.Add(_buyGoal);
-                _buyQty    = 0;
-                _buyQtyCap = 0;
-            }
-            _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.5);
-            return;
         }
 
         // Anything else — accept, and commit if it was our buy so we can't loop.
