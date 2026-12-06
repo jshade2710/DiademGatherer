@@ -116,6 +116,34 @@ public static unsafe class GameUiHelper
         catch { return false; }
     }
 
+    // All visible text inside the open SelectYesno dialog (both AtkTextNodes
+    // and string AtkValues). ShopExchangeCurrency puts "Exchange N scrips for
+    // the following item?" in AtkValues[0] and renders the actual item name in
+    // a child node below it, so verifying the offered item needs the full text.
+    public static string GetSelectYesnoFullText()
+    {
+        var addon = GetAddon("SelectYesno");
+        if (addon == null || !addon->IsVisible) return string.Empty;
+
+        var parts = new List<string>();
+        try { CollectTextNodes(&addon->UldManager, parts, 0); }
+        catch { /* best effort */ }
+
+        for (var i = 0; i < addon->AtkValuesCount; i++)
+        {
+            var v = addon->AtkValues[i];
+            if (v.Type != AtkValueType.String || v.String.Value == null) continue;
+            try
+            {
+                var s = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value);
+                if (!string.IsNullOrWhiteSpace(s)) parts.Add(s.Trim());
+            }
+            catch { /* ignore */ }
+        }
+
+        return string.Join(" | ", parts);
+    }
+
     // "Commence" on the duty confirmation window.
     public static bool ClickCommence() => FireCallback("ContentsFinderConfirm", true, 8);
 
@@ -475,11 +503,19 @@ public static unsafe class GameUiHelper
 
     // ── ShopExchangeCurrency (Enie) ────────────────────────────────────────────
     // Layout (verified from probes + live buy test):
-    //   AtkValues[3]   = item count
-    //   AtkValues[90…] = contiguous run of item-name strings, one per item
-    //   Buy            = FireCallback(true, 0, itemIndex, quantity) → SelectYesno
-    // The item index for the callback is the item's position within that
-    // name run (0-based), confirmed by a live purchase.
+    //   AtkValues[3]   = item count for the whole shop (all tabs)
+    //   AtkValues[4]   = item count on the visible tab
+    //   AtkValues[90…] = contiguous run of item-name strings, one per visible row
+    //   Columns are 122 apart; the 11th column (names + 1220) holds each row's
+    //   real shop index.
+    //   Buy            = FireCallback(true, 0, shopIndex, quantity) → SelectYesno
+    // In an untabbed shop (Materials) the shop index equals the row number. In
+    // the tabbed Gear/Furnishings shop it does not: the Armor tab's 11 rows are
+    // shop indexes 27..37, and 0..26 are the Others tab. Passing the row number
+    // there buys from Others (row 9 = a 3,000-scrip costume coffer instead of
+    // Skyworker's Bottoms), so always send the index column's value.
+    private const int ShopColumnStride = 122;
+    private const int ShopIndexColumn  = 10;
 
     // Finds the callback index for an item by name; -1 if not present.
     public static int FindShopItemIndex(string itemName)
@@ -516,83 +552,37 @@ public static unsafe class GameUiHelper
                && match - (runStart - 1) < count)
             runStart--;
 
-        return match - runStart;
+        var row = match - runStart;
+
+        // Translate the visible row into the shop index the buy callback wants.
+        var idxSlot = runStart + ShopColumnStride * ShopIndexColumn + row;
+        if (idxSlot < addon->AtkValuesCount)
+        {
+            var iv = addon->AtkValues[idxSlot];
+            if ((iv.Type == AtkValueType.UInt || iv.Type == AtkValueType.Int) && iv.UInt < (uint)count)
+                return (int)iv.UInt;
+        }
+        return row;
     }
 
     public static bool ShopBuy(int itemIndex, int quantity)
         => FireCallback("ShopExchangeCurrency", true, 0, itemIndex, quantity);
 
-    // Resolve an item's unfiltered SpecialShop entry index (0..59) from Lumina.
-    // In tabbed ShopExchangeCurrency windows (Enie's Gear/Furnishings), callback
-    // 0 indexes the underlying SpecialShop item table rather than the filtered
-    // tab's visible row, so passing a tab-local row index (e.g. Armor[9]) buys
-    // whatever sits at SpecialShop[9] (Others[9] = Fieldfiend's Costume Coffer).
-    public static int FindSpecialShopItemIndex(string itemName)
-    {
-        var addon = GetAddon("ShopExchangeCurrency");
-        if (addon == null || !addon->IsVisible) return -1;
-
-        var itemId = ItemHelper.ResolveItemId(itemName);
-        if (itemId == 0) return -1;
-
-        var scripId = ItemHelper.ResolveItemId("Skybuilders' Scrip");
-        string? shopTitle = null;
-        if (addon->AtkValuesCount > 0 && addon->AtkValues[0].Type == AtkValueType.String)
-        {
-            try { shopTitle = MemoryHelper.ReadStringNullTerminated((nint)addon->AtkValues[0].String.Value); }
-            catch { /* ignore */ }
-        }
-
-        int fallbackIdx = -1;
-        var sheet = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.SpecialShop>();
-        foreach (var shop in sheet)
-        {
-            var titleMatches = !string.IsNullOrWhiteSpace(shopTitle)
-                && string.Equals(shop.Name.ExtractText(), shopTitle, StringComparison.OrdinalIgnoreCase);
-
-            for (var i = 0; i < shop.Item.Count; i++)
-            {
-                var entry = shop.Item[i];
-                var receivesItem = false;
-                for (var r = 0; r < entry.ReceiveItems.Count; r++)
-                {
-                    if (entry.ReceiveItems[r].Item.RowId == itemId && entry.ReceiveItems[r].ReceiveCount > 0)
-                    {
-                        receivesItem = true;
-                        break;
-                    }
-                }
-                if (!receivesItem) continue;
-
-                if (titleMatches) return i;
-
-                // Fallback if the addon's title string differs from SpecialShop.Name:
-                // accept an entry whose cost currency is Skybuilders' Scrip.
-                if (fallbackIdx < 0 && scripId != 0)
-                {
-                    for (var c = 0; c < entry.ItemCosts.Count; c++)
-                    {
-                        if (entry.ItemCosts[c].ItemCost.RowId == scripId && entry.ItemCosts[c].CurrencyCost > 0)
-                        {
-                            fallbackIdx = i;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        return fallbackIdx;
-    }
-
     // The "Gear/Furnishings" scrip shop is tabbed (Weapons/Armor/Accessories/
-    // Others) and only the active tab's items are exposed to ShopBuy. The tabs
-    // are RadioButton components; collect their node IDs in list order.
-    private static List<uint> ShopCategoryNodes()
+    // Others); only the active tab's rows are listed in the AtkValues, and each
+    // row carries its own shop index (see FindShopItemIndex).
+    // Switching tabs via FireCallback(true, 2, index) updates both the UI list
+    // and the addon's backend active-tab state (replaying only the RadioButton
+    // node's first event left the backend on the Others tab).
+    public static bool ShopSelectCategory(int index)
+        => FireCallback("ShopExchangeCurrency", true, 2, index);
+
+    // How many category tabs the open shop has (0 if not tabbed / not open).
+    public static int ShopCategoryCount()
     {
-        var list = new List<uint>();
+        var count = 0;
         var addon = GetAddon("ShopExchangeCurrency");
-        if (addon == null) return list;
+        if (addon == null) return 0;
 
         var uld = &addon->UldManager;
         for (var i = 0; i < uld->NodeListCount; i++)
@@ -604,20 +594,9 @@ public static unsafe class GameUiHelper
             var info = (AtkUldComponentInfo*)comp->UldManager.Objects;
             if (info == null) continue;
             if (info->ComponentType == ComponentType.RadioButton)
-                list.Add(node->NodeId);
+                count++;
         }
-        return list;
-    }
-
-    // How many category tabs the open shop has (0 if not tabbed / not open).
-    public static int ShopCategoryCount() => ShopCategoryNodes().Count;
-
-    // Switch to the index-th category tab by replaying its radio button's event.
-    public static bool ShopSelectCategory(int index)
-    {
-        var nodes = ShopCategoryNodes();
-        if (index < 0 || index >= nodes.Count) return false;
-        return ClickButton("ShopExchangeCurrency", nodes[index]);
+        return count;
     }
 
     // Standard "close window" callback.

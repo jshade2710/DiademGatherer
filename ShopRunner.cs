@@ -149,15 +149,7 @@ public sealed class ShopRunner
             return false;
         }
 
-        // Tabbed shops (Gear and Furniture) index callback 0 against the
-        // unfiltered SpecialShop table rather than the active tab's visible
-        // rows — resolve the SpecialShop entry index first so Armor items don't
-        // collide with Others items at the same row offset.
-        var idx = _current == 1
-            ? GameUiHelper.FindSpecialShopItemIndex(goal.ItemName)
-            : -1;
-        if (idx < 0)
-            idx = GameUiHelper.FindShopItemIndex(goal.ItemName);
+        var idx = GameUiHelper.FindShopItemIndex(goal.ItemName);
         if (idx < 0)
         {
             // Gear and Furniture is tabbed — the item may be on another category
@@ -252,18 +244,21 @@ public sealed class ShopRunner
             return;
         }
 
-        // "Exchange N skybuilders' scrips…" — verify BOTH the item name and
-        // expected price before clicking Yes so an index mismatch can never
-        // spend scrips on the wrong item.
+        // "Exchange N skybuilders' scrips for the following item?" — verify
+        // BOTH the item name (from SelectYesno's full visible text, since
+        // AtkValues[0] only has the question) and the expected price before
+        // clicking Yes so an index mismatch can never spend scrips on the wrong
+        // item.
         if (TryParsePrice(text, out var total))
         {
-            if (!string.IsNullOrEmpty(_buyGoal) && !ItemHelper.MatchesConfirmText(_buyGoal, text))
+            var fullText = GameUiHelper.GetSelectYesnoFullText();
+            if (!string.IsNullOrEmpty(_buyGoal) && !ItemHelper.MatchesConfirmText(_buyGoal, fullText))
             {
                 GameUiHelper.ClickNo();
                 Plugin.ChatGui.PrintError(
                     $"[DiademGatherer] Shop offered the wrong item for \"{_buyGoal}\" — declined it. " +
-                    $"(\"{text.Replace('\n', ' ')}\")");
-                Plugin.Log.Warning($"Shop confirm item mismatch for \"{_buyGoal}\": \"{text}\"");
+                    $"(Dialog: \"{fullText.Replace('\n', ' ')}\")");
+                Plugin.Log.Warning($"Shop confirm item mismatch for \"{_buyGoal}\": \"{fullText}\"");
                 _skip.Add(_buyGoal);
                 _buyQty     = 0;
                 _buyQtyCap  = 0;
