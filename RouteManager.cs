@@ -58,8 +58,9 @@ public sealed partial class RouteManager : IDisposable
     // skill at most once per node).
     private readonly SkillCaster    _skills;
     private readonly HashSet<string> _castThisNode = new(StringComparer.OrdinalIgnoreCase);
-    private DateTime _nextCastAt   = DateTime.MinValue;
-    private DateTime _mountRetryAt = DateTime.MinValue;
+    private DateTime _nextCastAt     = DateTime.MinValue;
+    private DateTime _mountRetryAt   = DateTime.MinValue;
+    private DateTime _mountStartedAt = DateTime.MinValue;
 
     // Take-off bookkeeping: after mounting we jump to get airborne so every
     // leg is flown; if flight never engages we proceed anyway.
@@ -463,6 +464,8 @@ public sealed partial class RouteManager : IDisposable
             var pausedFor = DateTime.UtcNow - _pausedAt;
             _reinstanceStartedAt += pausedFor;
             _stateEntered        += pausedFor;
+            if (_lastGatherAt != DateTime.MinValue)
+                _lastGatherAt    += pausedFor;
             _pausedAt = DateTime.MinValue;
         }
 
@@ -505,6 +508,12 @@ public sealed partial class RouteManager : IDisposable
             ResetFishApproach();
             Plugin.ChatGui.Print($"[DiademGatherer] Re-approaching {_fishHole.SpotName}.");
             SetState(BotState.FishingApproach);
+            return;
+        }
+
+        if (InReinstanceFlow || _state == BotState.WaitingForInstance || CurrentSequence() == null)
+        {
+            Plugin.Log.Debug($"SkipCurrentNode ignored during {_state}.");
             return;
         }
 
@@ -646,6 +655,7 @@ public sealed partial class RouteManager : IDisposable
         // trigger: moves were being rejected because the mesh wasn't ready.
         if (!_nav.IsReady())
         {
+            _mountStartedAt = DateTime.MinValue;
             if (TimeSinceEntered > NavReadyTimeout)
             {
                 Plugin.ChatGui.PrintError(
@@ -664,7 +674,8 @@ public sealed partial class RouteManager : IDisposable
             // the clock rather than hard-stopping an unattended run mid-fight.
             if (Plugin.Condition[ConditionFlag.InCombat])
             {
-                _stateEntered = DateTime.UtcNow;
+                _mountStartedAt = DateTime.MinValue;
+                _stateEntered   = DateTime.UtcNow;
                 return;
             }
 
@@ -673,7 +684,10 @@ public sealed partial class RouteManager : IDisposable
             if (Plugin.Condition[ConditionFlag.Gathering])
                 return;
 
-            if (TimeSinceEntered > MountTimeout)
+            if (_mountStartedAt == DateTime.MinValue)
+                _mountStartedAt = DateTime.UtcNow;
+
+            if (DateTime.UtcNow - _mountStartedAt > MountTimeout)
             {
                 Plugin.ChatGui.PrintError(
                     "[DiademGatherer] Couldn't mount for 60s (in combat?). Stopping.");
@@ -688,6 +702,7 @@ public sealed partial class RouteManager : IDisposable
             }
             return; // wait until mounted
         }
+        _mountStartedAt = DateTime.MinValue;
 
         // Mounted but grounded: jump to take off so the leg is ALWAYS flown —
         // never ground-run/sprint toward a node. Keep trying to get airborne; if
@@ -945,6 +960,26 @@ public sealed partial class RouteManager : IDisposable
             return;
         }
 
+        // vnavmesh stopped/aborted more than 20y short of the waypoint — don't
+        // sit motionless for the full 90s NavTimeout; re-issue the move (bounded
+        // by MaxStuckRepaths so an unreachable target still escalates cleanly).
+        if (stopped && DateTime.UtcNow - _lastMoveAt > StuckThreshold)
+        {
+            _stuckRepaths++;
+            if (_stuckRepaths > MaxStuckRepaths)
+            {
+                Plugin.Log.Warning($"vnavmesh stopped {dist:F1}y short of {label} after {_stuckRepaths} repaths — skipping.");
+                _stuckRepaths = 0;
+                SkipNode();
+                return;
+            }
+            Plugin.Log.Warning($"vnavmesh stopped {dist:F1}y short of {label} — re-issuing path ({_stuckRepaths}/{MaxStuckRepaths}).");
+            _moveAttempts = 0;
+            _retryAt      = DateTime.UtcNow + TimeSpan.FromMilliseconds(500);
+            SetState(BotState.FlyingToNode);
+            return;
+        }
+
         if (TimeSinceEntered > NavTimeout)
         {
             Plugin.Log.Warning(
@@ -964,6 +999,12 @@ public sealed partial class RouteManager : IDisposable
         _precastDone      = false;
 
         // Work the node at this waypoint ourselves.
+        ResetNativeGatherState();
+        SetState(BotState.GatheringNode);
+    }
+
+    private void ResetNativeGatherState()
+    {
         _nativeNode           = null;
         _nativeNodeId         = 0;
         _gatherBuffed         = false;
@@ -971,6 +1012,8 @@ public sealed partial class RouteManager : IDisposable
         _lastGp               = 0;
         _gatherStarted        = false;
         _buffGpBefore         = 0;
+        _buffWaitCap          = DateTime.MinValue;
+        _lastBuffCastAt       = DateTime.MinValue;
 
         _navIssued            = false;
         _navTarget            = null;
@@ -978,6 +1021,7 @@ public sealed partial class RouteManager : IDisposable
         _navCandidate         = 0;
         _forceLanding         = false;
         _forceLandSpot        = null;
+        _forceLandDeadline    = DateTime.MinValue;
         _landPressAt          = DateTime.MinValue;
         _landAttemptSince     = DateTime.MinValue;
         _approachSince        = DateTime.UtcNow;
@@ -991,7 +1035,6 @@ public sealed partial class RouteManager : IDisposable
         _navRetryAt           = DateTime.MinValue;
         _gatherCap            = DateTime.MinValue;
         _gatherStep           = DateTime.MinValue;
-        SetState(BotState.GatheringNode);
     }
 
     // Left a waypoint without gathering, for ANY reason (node not up here,
@@ -1149,12 +1192,17 @@ public sealed partial class RouteManager : IDisposable
     // How far the auger can actually reach. Prefer the game's own Action sheet
     // over our hardcoded guess: scanning wider than the action reaches only turns
     // "no target" into "refused", and scanning narrower leaves kills on the table.
+    private static float _cachedAugerRange;
     private static float AugerRange
     {
         get
         {
-            var sheet = SkillCaster.ActionRange(DiademData.AugerActionId);
-            return sheet > 0 ? sheet : DiademData.AugerScanRange;
+            if (_cachedAugerRange <= 0f)
+            {
+                var sheet = SkillCaster.ActionRange(DiademData.AugerActionId);
+                _cachedAugerRange = sheet > 0 ? sheet : DiademData.AugerScanRange;
+            }
+            return _cachedAugerRange;
         }
     }
 
@@ -1166,7 +1214,8 @@ public sealed partial class RouteManager : IDisposable
         if (DateTime.UtcNow < _augerNextTry) return;
 
         // Charge spent (or gauge unreadable) → done shooting.
-        if (GameUiHelper.AugerGaugeValue() < DiademData.AugerGaugeReady)
+        var gauge = GameUiHelper.AugerGaugeValue();
+        if (gauge < DiademData.AugerGaugeReady)
         {
             EndAugerPhase();
             return;
@@ -1191,7 +1240,6 @@ public sealed partial class RouteManager : IDisposable
             return;
         }
 
-        var gauge = GameUiHelper.AugerGaugeValue();
         var me    = Plugin.ObjectTable.LocalPlayer;
         var dist2 = me == null ? -1f : AugerDistance(me, target);
 
@@ -1271,7 +1319,9 @@ public sealed partial class RouteManager : IDisposable
             if (obj.ObjectKind != Dalamud.Game.ClientState.Objects.Enums.ObjectKind.BattleNpc) continue;
             if (obj is not Dalamud.Game.ClientState.Objects.Types.IBattleChara chara) continue;
             if (chara.CurrentHp == 0 || !chara.IsTargetable) continue;
-            if (!AugerInReach(player, chara, range)) continue;
+            if (MathF.Abs(player.Position.Y - chara.Position.Y) > AugerMaxVertical) continue;
+            var dist = AugerDistance(player, chara);
+            if (dist > range) continue;
 
             var nameText = chara.Name.TextValue;
             var prio = -1;
@@ -1286,7 +1336,6 @@ public sealed partial class RouteManager : IDisposable
             }
             if (prio < 0) continue;
 
-            var dist = AugerDistance(player, chara);
             if (prio < bestPrio || (prio == bestPrio && dist < bestDist))
             {
                 best     = chara;

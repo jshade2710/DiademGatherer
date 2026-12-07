@@ -149,13 +149,15 @@ public class Configuration : IPluginConfiguration
         {
             if (RecordedFishingSpots.TryGetValue(label, out var rec))
             {
+                var dist = Vector3.Distance(rec.ToVector3(), pos);
+                var posChanged = updatePos && dist > 0.05f && dist <= 8f;
                 var changed = !rec.HeadingVerified
                            || rec.Heading == null
                            || SavedVector3.AngleDistance(rec.Heading.Value, heading) > 0.05f
-                           || (updatePos && Vector3.Distance(rec.ToVector3(), pos) <= 8f);
+                           || posChanged;
                 if (!changed) return false;
 
-                if (updatePos && Vector3.Distance(rec.ToVector3(), pos) <= 8f)
+                if (posChanged)
                 {
                     rec.X = pos.X; rec.Y = pos.Y; rec.Z = pos.Z;
                 }
@@ -167,9 +169,9 @@ public class Configuration : IPluginConfiguration
 
             if (LearnedFishingMainSpots.TryGetValue(label, out var prev)
                 && prev.HeadingVerified
-                && !updatePos
                 && prev.Heading != null
-                && SavedVector3.AngleDistance(prev.Heading.Value, heading) <= 0.05f)
+                && SavedVector3.AngleDistance(prev.Heading.Value, heading) <= 0.05f
+                && (!updatePos || Vector3.Distance(prev.ToVector3(), pos) <= 0.05f))
                 return false;
 
             var savePos = !updatePos && LearnedFishingMainSpots.TryGetValue(label, out var existing)
@@ -184,13 +186,15 @@ public class Configuration : IPluginConfiguration
             return false;
 
         var entry = list[(standIndex - 1) % list.Count];
+        var entryDist = Vector3.Distance(entry.ToVector3(), pos);
+        var entryPosChanged = updatePos && entryDist > 0.05f && entryDist <= 8f;
         var needsSave = !entry.HeadingVerified
                      || entry.Heading == null
                      || SavedVector3.AngleDistance(entry.Heading.Value, heading) > 0.05f
-                     || (updatePos && Vector3.Distance(entry.ToVector3(), pos) <= 8f);
+                     || entryPosChanged;
         if (!needsSave) return false;
 
-        if (updatePos && Vector3.Distance(entry.ToVector3(), pos) <= 8f)
+        if (entryPosChanged)
         {
             entry.X = pos.X; entry.Y = pos.Y; entry.Z = pos.Z;
         }
@@ -204,13 +208,15 @@ public class Configuration : IPluginConfiguration
     {
         if (standIndex <= 0)
         {
+            var dirty = false;
             if (RecordedFishingSpots.TryGetValue(label, out var rec) && rec.HeadingVerified)
             {
                 rec.HeadingVerified = false;
-                Save();
+                dirty = true;
             }
             if (LearnedFishingMainSpots.Remove(label))
-                Save();
+                dirty = true;
+            if (dirty) Save();
             return;
         }
 

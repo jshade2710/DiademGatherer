@@ -119,6 +119,7 @@ public sealed partial class RouteManager
     private int      _fishRepositions;
     private DateTime _fishSettledAt = DateTime.MinValue;
     private int      _fishMainSpotRotations;
+    private int      _fishConsecutiveFailedStands;
 
     // How long to try to move off the old spot before writing the shuffle off.
     // Generous enough for mount + take-off + pathfind on a >30y shuffle.
@@ -562,6 +563,16 @@ public sealed partial class RouteManager
         if (_fishShiftFrom != null && !movedEnough
             && DateTime.UtcNow - _fishApproachSince > FishShiftAbandon)
         {
+            if (mounted || inFlight)
+            {
+                if (navBusy) { _nav.Stop(); _fishNavIssued = false; }
+                if (DateTime.UtcNow >= _fishLandPressAt)
+                {
+                    SkillCaster.ForceDismount();
+                    _fishLandPressAt = DateTime.UtcNow + FishLandPressSpacing;
+                }
+                return;
+            }
             Plugin.Log.Warning($"Couldn't move off the old spot in " +
                                $"{FishShiftAbandon.TotalSeconds:F0}s — abandoning this shuffle and " +
                                "carrying on fishing where we are.");
@@ -705,7 +716,7 @@ public sealed partial class RouteManager
                 return;
             }
 
-            if (mounted && !inFlight && hSep <= FishWalkUnder && _fishWalkFails < 2)
+            if (mounted && !inFlight && hSep <= FishWalkUnder && vSep <= FishWalkMaxV && _fishWalkFails < 2)
             {
                 if (navBusy) { _nav.Stop(); _fishNavIssued = false; }
                 if (DateTime.UtcNow >= _fishLandPressAt)
@@ -1424,7 +1435,9 @@ public sealed partial class RouteManager
                 if (!IsBuiltInStand(_fishStandIndex))
                     _config.InvalidateFishingHeading(_fishHole.Label, ConfigStandIndex(_fishStandIndex));
 
-                if (_fishStandIndex != 0)
+                _fishConsecutiveFailedStands++;
+                var maxFailedStands = Math.Max(2, Math.Min(StandCount, 6));
+                if (_fishStandIndex != 0 && _fishConsecutiveFailedStands < maxFailedStands)
                 {
                     Plugin.ChatGui.PrintError(
                         $"[DiademGatherer] Couldn't start fishing at shuffle spot {_fishStandIndex} — " +
@@ -1435,7 +1448,8 @@ public sealed partial class RouteManager
 
                 // Even at the main spot, if shuffle spots exist and we haven't
                 // rotated away yet, try moving to one rather than ending the run.
-                if (StandCount >= 2 && _fishMainSpotRotations < 1)
+                if (_fishStandIndex == 0 && StandCount >= 2 && _fishMainSpotRotations < 1
+                    && _fishConsecutiveFailedStands < maxFailedStands)
                 {
                     _fishMainSpotRotations++;
                     Plugin.ChatGui.PrintError(
@@ -1576,22 +1590,25 @@ public sealed partial class RouteManager
 
     private void HandleFishingActive()
     {
-        if (_fishItemId != 0 && DateTime.UtcNow >= _fishCountAt)
+        if (DateTime.UtcNow >= _fishCountAt)
         {
             _fishCountAt = DateTime.UtcNow + FishCountInterval;
-            var net = ItemHelper.CountInInventory(_fishHole.TargetFish) - _fishCountAtStart;
-            if (net > _fishCaught)
+            if (_fishItemId != 0)
             {
-                var gained = net - _fishCaught;
-                _fishCaught           = net;
-                _lastGatherAt         = DateTime.UtcNow;
-                _gathersThisInstance += gained;
+                var net = ItemHelper.CountInInventory(_fishHole.TargetFish) - _fishCountAtStart;
+                if (net > _fishCaught)
+                {
+                    var gained = net - _fishCaught;
+                    _fishCaught           = net;
+                    _lastGatherAt         = DateTime.UtcNow;
+                    _gathersThisInstance += gained;
 
-                _fishLineLastOut = DateTime.UtcNow;
-                _fishKicks       = 0;
-                Plugin.Log.Information(
-                    $"+{gained} {_fishHole.TargetFish} " +
-                    $"({_fishCaught} this instance, ~{_fishCaught * _fishHole.PointsEach:N0} pts).");
+                    _fishLineLastOut = DateTime.UtcNow;
+                    _fishKicks       = 0;
+                    Plugin.Log.Information(
+                        $"+{gained} {_fishHole.TargetFish} " +
+                        $"({_fishCaught} this instance, ~{_fishCaught * _fishHole.PointsEach:N0} pts).");
+                }
             }
 
             // If our line is out of the water and we have 0 bait left, stop cleanly
@@ -1613,15 +1630,27 @@ public sealed partial class RouteManager
             return;
         }
 
+        // Can't cast while mounted — re-approach immediately instead of burning
+        // all 8 cast attempts and invalidating the stand heading.
+        if (Plugin.Condition[ConditionFlag.Mounted])
+        {
+            Plugin.Log.Warning($"Mounted in FishingActive at {_fishHole.SpotName} — re-approaching.");
+            StopAutoHook("mounted");
+            ResetFishApproach();
+            SetState(BotState.FishingApproach);
+            return;
+        }
+
         // Drive and verify the first cast of this stay.
         if (!_fishLineSeen)
         {
             if (Plugin.Condition[ConditionFlag.Fishing])
             {
-                _fishLineSeen          = true;
-                _fishLineLastOut       = DateTime.UtcNow;
-                _fishSettledAt         = DateTime.UtcNow;
-                _fishMainSpotRotations = 0;
+                _fishLineSeen                = true;
+                _fishLineLastOut             = DateTime.UtcNow;
+                _fishSettledAt               = DateTime.UtcNow;
+                _fishMainSpotRotations       = 0;
+                _fishConsecutiveFailedStands = 0;
                 if (_fishInching && _nav.IsBusy()) _nav.Stop();
                 _fishInching = false;
 

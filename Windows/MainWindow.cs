@@ -100,6 +100,7 @@ public sealed class MainWindow : Window
 
     private readonly Dictionary<string, float> _cardHeights = new();
     private string? _activeCardId;
+    private bool    _activeCardVisible;
 
     private bool BeginCard(string id, Vector4? bg = null, Vector4? border = null)
     {
@@ -108,17 +109,22 @@ public sealed class MainWindow : Window
         ImGui.PushStyleColor(ImGuiCol.Border,  border ?? BorderCol);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12, 10));
         var h = _cardHeights.TryGetValue(id, out var saved) ? saved : 80f;
-        return ImGui.BeginChild(id, new Vector2(-1, h), true,
+        _activeCardVisible = ImGui.BeginChild(id, new Vector2(-1, h), true,
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+        return _activeCardVisible;
     }
 
     private void EndCard()
     {
         if (_activeCardId != null)
         {
-            var measured = ImGui.GetCursorPosY() + 10f; // bottom WindowPadding
-            _cardHeights[_activeCardId] = MathF.Max(40f, measured);
+            if (_activeCardVisible)
+            {
+                var measured = ImGui.GetCursorPosY() + 10f; // bottom WindowPadding
+                _cardHeights[_activeCardId] = MathF.Max(40f, measured);
+            }
             _activeCardId = null;
+            _activeCardVisible = false;
         }
         ImGui.EndChild();
         ImGui.PopStyleVar();
@@ -179,13 +185,75 @@ public sealed class MainWindow : Window
 
     // ── Window root ──────────────────────────────────────────────────────────
 
+    private bool _constraintsInitialized;
+    private bool _lastCompact;
+    private bool _lastLogoutPending;
+
+    // Lightweight TTL cache for expensive native inventory/gear scans in Draw().
+    private static readonly TimeSpan UiScanTtl = TimeSpan.FromMilliseconds(350);
+    private DateTime _uiScanAt = DateTime.MinValue;
+    private int      _cachedScrips = -1;
+    private int      _cachedFreeBags = -1;
+    private int      _cachedWorstGear = -1;
+    private string   _cachedBaitHole = "";
+    private int      _cachedBaitCount = -1;
+    private string   _cachedBaitLabel = "";
+    private readonly Dictionary<string, int> _cachedItemCounts = new(StringComparer.OrdinalIgnoreCase);
+
+    private void RefreshUiInventoryCacheIfNeeded()
+    {
+        var now = DateTime.UtcNow;
+        if (now - _uiScanAt < UiScanTtl) return;
+        _uiScanAt        = now;
+        _cachedScrips    = ItemHelper.ScripCount();
+        _cachedFreeBags  = ItemHelper.FreeInventorySlots();
+        _cachedWorstGear = -2; // lazy-populated on Settings page
+        _cachedBaitHole  = "";
+        _cachedItemCounts.Clear();
+    }
+
+    private int CachedWorstGear()
+    {
+        if (_cachedWorstGear == -2)
+            _cachedWorstGear = ItemHelper.LowestEquippedCondition();
+        return _cachedWorstGear;
+    }
+
+    private int CachedBaitCount(DiademData.FishingHole hole, out string baitLabel)
+    {
+        if (_cachedBaitHole != hole.Label)
+        {
+            _cachedBaitHole  = hole.Label;
+            _cachedBaitCount = ItemHelper.BaitCountForHole(hole, out _cachedBaitLabel);
+        }
+        baitLabel = _cachedBaitLabel;
+        return _cachedBaitCount;
+    }
+
+    private int CachedItemCount(string itemName)
+    {
+        if (!_cachedItemCounts.TryGetValue(itemName, out var count))
+        {
+            count = ItemHelper.CountInInventory(itemName);
+            _cachedItemCounts[itemName] = count;
+        }
+        return count;
+    }
+
     public override void PreDraw()
     {
+        var logoutPending = Logout.IsPending;
+        if (_constraintsInitialized && _compact == _lastCompact && logoutPending == _lastLogoutPending)
+            return;
+
+        _constraintsInitialized = true;
+        _lastCompact            = _compact;
+        _lastLogoutPending      = logoutPending;
         SizeConstraints = _compact
             ? new WindowSizeConstraints
             {
-                MinimumSize = new Vector2(560, Logout.IsPending ? 136 : 96),
-                MaximumSize = new Vector2(1100, Logout.IsPending ? 156 : 116),
+                MinimumSize = new Vector2(560, logoutPending ? 136 : 96),
+                MaximumSize = new Vector2(1100, logoutPending ? 156 : 116),
             }
             : new WindowSizeConstraints
             {
@@ -196,6 +264,7 @@ public sealed class MainWindow : Window
 
     public override void Draw()
     {
+        RefreshUiInventoryCacheIfNeeded();
         if (_pendingResize)
         {
             _pendingResize = false;
@@ -307,9 +376,9 @@ public sealed class MainWindow : Window
                          : terr == DiademData.FirmamentTerritoryId ? "The Firmament"
                          : "Outside Diadem";
 
-            var scrips   = ItemHelper.ScripCount();
+            var scrips   = _cachedScrips;
             var scripStr = scrips >= 0 ? $"Scrips: {scrips:N0}/10k" : "Scrips: —";
-            var freeBags = ItemHelper.FreeInventorySlots();
+            var freeBags = _cachedFreeBags;
 
             if (Mgr.IsRunning)
             {
@@ -344,7 +413,7 @@ public sealed class MainWindow : Window
                     NavPage.Fishing   => $"{DiademData.FishingHoleByLabel(Cfg.FishingHoleLabel).SpotName}  ·  {Cfg.FishingHoleLabel}",
                     NavPage.Crafting  => $"Crafting Loop  ·  {Cfg.CraftGoals.Count(g => g.Enabled)} enabled goals",
                     NavPage.Shop      => $"Scrip Shop  ·  {Cfg.PurchaseGoals.Count(g => g.Enabled)} enabled goals",
-                    _                 => $"{Mgr.SelectedRoute()?.Name ?? "Mining Route 1"}  ·  16 built-in nodes",
+                    _                 => $"{Mgr.SelectedRoute()?.Name ?? "Mining Route 1"}  ·  {Mgr.SelectedRoute()?.RequiredNodes.Count ?? 16} built-in nodes",
                 };
                 line2 = $"{zoneName}  ·  {scripStr}";
             }
@@ -570,14 +639,6 @@ public sealed class MainWindow : Window
         {
             CardHeader("Route Selection", "16 built-in nodes each");
 
-            if (!Mgr.IsRunning && Cfg.Mode is not (GatheringMode.Mining or GatheringMode.Botany))
-            {
-                Cfg.Mode = _lastGatherMode;
-                var first = DiademData.RoutesFor(Cfg.Mode).FirstOrDefault();
-                if (first != null) Cfg.SelectedRouteName = first.Name;
-                Cfg.Save();
-            }
-
             if (Mgr.IsRunning) ImGui.BeginDisabled();
             if (ImGui.BeginTable("##modecards", 2, ImGuiTableFlags.SizingStretchSame))
             {
@@ -738,12 +799,6 @@ public sealed class MainWindow : Window
 
     private void DrawFishingPage()
     {
-        if (!Mgr.IsRunning && Cfg.Mode != GatheringMode.Fishing)
-        {
-            Cfg.Mode = GatheringMode.Fishing;
-            Cfg.Save();
-        }
-
         if (Mgr.IsRunning && Mgr.IsFishing)
         {
             DrawFishingLiveCard();
@@ -783,7 +838,7 @@ public sealed class MainWindow : Window
             ImGui.TextUnformatted($"{hole.SpotName}  ·  {hole.PointsEach} pts / {hole.ScripsEach} scrips");
 
             ImGui.TextDisabled($"Target: {hole.TargetFish}");
-            var baitCount = ItemHelper.BaitCountForHole(hole, out var baitLabel);
+            var baitCount = CachedBaitCount(hole, out var baitLabel);
             if (baitCount >= 0)
             {
                 var baitCol = baitCount == 0 ? Red : (baitCount < 20 ? Amber : Green);
@@ -1226,6 +1281,8 @@ public sealed class MainWindow : Window
     {
         var onColW     = MathF.Max(32f, CheckboxWidth + 8f);
         var actionColW = SmallButtonWidth("↑") + SmallButtonWidth("↓") + SmallButtonWidth("×") + 10f;
+        var locked     = Cft.IsRunning;
+        if (locked) ImGui.BeginDisabled();
 
         if (ImGui.BeginTable("##craftgoals", 5,
             ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingFixedFit))
@@ -1244,19 +1301,20 @@ public sealed class MainWindow : Window
             for (int i = 0; i < Cfg.CraftGoals.Count; i++)
             {
                 var g = Cfg.CraftGoals[i];
+                ImGui.PushID(i);
                 ImGui.TableNextRow();
 
                 ImGui.TableSetColumnIndex(0);
                 CenterNext(CheckboxWidth);
                 bool on = g.Enabled;
-                if (ImGui.Checkbox($"##con{i}", ref on)) { g.Enabled = on; Cfg.Save(); }
+                if (ImGui.Checkbox("##con", ref on)) { g.Enabled = on; Cfg.Save(); }
 
                 ImGui.TableSetColumnIndex(1);
                 ImGui.SetNextItemWidth(-1);
                 var preview = string.IsNullOrWhiteSpace(g.ItemName)
                     ? "(pick a collectable)"
                     : $"{ClassName(ItemHelper.ResolveRecipe(g.ItemName).JobId)}: {Short(g.ItemName)}";
-                if (ImGui.BeginCombo($"##cname{i}", preview))
+                if (ImGui.BeginCombo("##cname", preview))
                 {
                     foreach (var (aName, aJob) in artisanal)
                         if (ImGui.Selectable($"{ClassName(aJob)}: {Short(aName)}", aName == g.ItemName))
@@ -1267,13 +1325,13 @@ public sealed class MainWindow : Window
                 ImGui.TableSetColumnIndex(2);
                 ImGui.SetNextItemWidth(-1);
                 int batch = g.Batch;
-                if (ImGui.InputInt($"##cbatch{i}", ref batch, 0)) g.Batch = Math.Max(1, batch);
+                if (ImGui.InputInt("##cbatch", ref batch, 0)) g.Batch = Math.Max(1, batch);
                 if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
 
                 ImGui.TableSetColumnIndex(3);
-                var have = string.IsNullOrWhiteSpace(g.ItemName) ? -1 : ItemHelper.CountInInventory(g.ItemName);
+                var have = string.IsNullOrWhiteSpace(g.ItemName) ? -1 : CachedItemCount(g.ItemName);
                 ImGui.TextColored(have >= g.Batch && g.Batch > 0 ? Green : Gray, have >= 0 ? have.ToString() : "—");
-                if (!string.IsNullOrWhiteSpace(g.ItemName) && ImGui.IsItemHovered())
+                if (!string.IsNullOrWhiteSpace(g.ItemName) && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 {
                     var (_, gj) = ItemHelper.ResolveRecipe(g.ItemName);
                     var sc = cm.LastScore(gj);
@@ -1282,20 +1340,25 @@ public sealed class MainWindow : Window
 
                 ImGui.TableSetColumnIndex(4);
                 if (i == 0) ImGui.BeginDisabled();
-                if (ImGui.SmallButton($"↑##cup{i}")) moveUp = i;
+                if (ImGui.SmallButton("↑##cup")) moveUp = i;
                 if (i == 0) ImGui.EndDisabled();
                 ImGui.SameLine(0, 3);
                 if (i == Cfg.CraftGoals.Count - 1) ImGui.BeginDisabled();
-                if (ImGui.SmallButton($"↓##cdn{i}")) moveDown = i;
+                if (ImGui.SmallButton("↓##cdn")) moveDown = i;
                 if (i == Cfg.CraftGoals.Count - 1) ImGui.EndDisabled();
                 ImGui.SameLine(0, 3);
-                if (ImGui.SmallButton($"×##cdel{i}")) removeAt = i;
+                if (ImGui.SmallButton("×##cdel")) removeAt = i;
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
+
+                ImGui.PopID();
             }
             ImGui.EndTable();
-            if (removeAt >= 0) { Cfg.CraftGoals.RemoveAt(removeAt); Cfg.Save(); }
-            else if (moveUp > 0) { Swap(Cfg.CraftGoals, moveUp, moveUp - 1); Cfg.Save(); }
-            else if (moveDown >= 0 && moveDown + 1 < Cfg.CraftGoals.Count) { Swap(Cfg.CraftGoals, moveDown, moveDown + 1); Cfg.Save(); }
+            if (!locked)
+            {
+                if (removeAt >= 0) { Cfg.CraftGoals.RemoveAt(removeAt); Cfg.Save(); }
+                else if (moveUp > 0) { Swap(Cfg.CraftGoals, moveUp, moveUp - 1); Cfg.Save(); }
+                else if (moveDown >= 0 && moveDown + 1 < Cfg.CraftGoals.Count) { Swap(Cfg.CraftGoals, moveDown, moveDown + 1); Cfg.Save(); }
+            }
         }
 
         ImGui.Spacing();
@@ -1309,6 +1372,7 @@ public sealed class MainWindow : Window
                     Cfg.CraftGoals.Add(new Configuration.CraftGoal { ItemName = aName });
             Cfg.Save();
         }
+        if (locked) ImGui.EndDisabled();
     }
 
     private void DrawCraftControls(CraftingManager cm)
@@ -1354,10 +1418,13 @@ public sealed class MainWindow : Window
     {
         if (BeginCard("##shop_scrip"))
         {
-            var scrips     = ItemHelper.ScripCount();
-            var finiteCost = Cfg.PurchaseGoals
-                .Where(g => g.Enabled && !g.KeepBuying && g.Target > 0 && !string.IsNullOrWhiteSpace(g.ItemName))
-                .Sum(g => (long)g.Target * ShopCatalog.PriceOf(g.ItemName));
+            var scrips = _cachedScrips;
+            long finiteCost = 0;
+            foreach (var g in Cfg.PurchaseGoals)
+            {
+                if (g.Enabled && !g.KeepBuying && g.Target > 0 && !string.IsNullOrWhiteSpace(g.ItemName))
+                    finiteCost += (long)g.Target * ShopCatalog.PriceOf(g.ItemName);
+            }
 
             CardHeader("Skybuilders' Scrips",
                 finiteCost > 0 ? $"{finiteCost:N0} needed for finite goals" : "No finite goals remaining",
@@ -1404,6 +1471,9 @@ public sealed class MainWindow : Window
         {
             CardHeader("Purchase Goals", "Top-to-bottom priority · sink runs last");
 
+            var shopLocked = Cft.IsRunning || (Mgr.IsRunning && Mgr.CurrentState == BotState.ReinstanceShopping);
+            if (shopLocked) ImGui.BeginDisabled();
+
             var onColW     = MathF.Max(32f, CheckboxWidth + 8f);
             var keepColW   = MathF.Max(84f, ImGui.CalcTextSize("Keep Buying").X + 12f);
             var actionColW = SmallButtonWidth("↑") + SmallButtonWidth("↓") + SmallButtonWidth("×") + 10f;
@@ -1424,17 +1494,18 @@ public sealed class MainWindow : Window
                 for (int i = 0; i < Cfg.PurchaseGoals.Count; i++)
                 {
                     var g = Cfg.PurchaseGoals[i];
+                    ImGui.PushID(i);
                     ImGui.TableNextRow();
 
                     ImGui.TableSetColumnIndex(0);
                     CenterNext(CheckboxWidth);
                     bool on = g.Enabled;
-                    if (ImGui.Checkbox($"##on{i}", ref on)) { g.Enabled = on; Cfg.Save(); }
+                    if (ImGui.Checkbox("##on", ref on)) { g.Enabled = on; Cfg.Save(); }
 
                     ImGui.TableSetColumnIndex(1);
                     ImGui.SetNextItemWidth(-1);
                     var itemPreview = string.IsNullOrWhiteSpace(g.ItemName) ? "(pick an item)" : g.ItemName;
-                    if (ImGui.BeginCombo($"##name{i}", itemPreview))
+                    if (ImGui.BeginCombo("##name", itemPreview))
                     {
                         if (ImGui.IsWindowAppearing())
                         {
@@ -1442,25 +1513,30 @@ public sealed class MainWindow : Window
                             ImGui.SetKeyboardFocusHere();
                         }
                         ImGui.SetNextItemWidth(-1);
-                        ImGui.InputTextWithHint($"##sfilt{i}", "Filter items…", ref _shopFilter, 64);
+                        ImGui.InputTextWithHint("##sfilt", "Filter items…", ref _shopFilter, 64);
                         ImGui.Separator();
 
                         var hasFilter = !string.IsNullOrWhiteSpace(_shopFilter);
                         for (int shop = 0; shop < Configuration.ShopNames.Length; shop++)
                         {
-                            var matches = ShopCatalog.ForShop(shop)
-                                .Where(e => !hasFilter || e.Name.Contains(_shopFilter, StringComparison.OrdinalIgnoreCase))
-                                .ToList();
-                            if (matches.Count == 0) continue;
-
-                            ImGui.TextDisabled($"------ {Configuration.ShopNames[shop]} ------");
-                            foreach (var e in matches)
+                            var items = ShopCatalog.ForShop(shop);
+                            var printedHeader = false;
+                            foreach (var e in items)
+                            {
+                                if (hasFilter && !e.Name.Contains(_shopFilter, StringComparison.OrdinalIgnoreCase))
+                                    continue;
+                                if (!printedHeader)
+                                {
+                                    printedHeader = true;
+                                    ImGui.TextDisabled($"------ {Configuration.ShopNames[shop]} ------");
+                                }
                                 if (ImGui.Selectable($"{e.Name}  ({e.Price:N0})##{e.Shop}_{e.Name}", e.Name == g.ItemName))
                                 { g.ItemName = e.Name; g.Shop = e.Shop; Cfg.Save(); }
+                            }
                         }
                         ImGui.EndCombo();
                     }
-                    if (!string.IsNullOrWhiteSpace(g.ItemName) && ImGui.IsItemHovered())
+                    if (!string.IsNullOrWhiteSpace(g.ItemName) && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                     {
                         var price    = ShopCatalog.PriceOf(g.ItemName);
                         var bulk     = ShopCatalog.IsBulk(g.ItemName);
@@ -1481,7 +1557,7 @@ public sealed class MainWindow : Window
                     {
                         ImGui.SetNextItemWidth(-1);
                         int tgt = g.Target;
-                        if (ImGui.InputInt($"##tgt{i}", ref tgt, 0)) g.Target = Math.Max(0, tgt);
+                        if (ImGui.InputInt("##tgt", ref tgt, 0)) g.Target = Math.Max(0, tgt);
                         if (ImGui.IsItemDeactivatedAfterEdit()) Cfg.Save();
                         if (ImGui.IsItemHovered())
                             ImGui.SetTooltip(g.Target > 0 ? $"{g.Target} left to buy — counts down as it buys."
@@ -1491,7 +1567,7 @@ public sealed class MainWindow : Window
                     ImGui.TableSetColumnIndex(3);
                     CenterNext(CheckboxWidth);
                     bool keep = g.KeepBuying;
-                    if (ImGui.Checkbox($"##keep{i}", ref keep))
+                    if (ImGui.Checkbox("##keep", ref keep))
                     {
                         g.KeepBuying = keep;
                         if (keep)
@@ -1505,25 +1581,31 @@ public sealed class MainWindow : Window
 
                     ImGui.TableSetColumnIndex(4);
                     if (i == 0) ImGui.BeginDisabled();
-                    if (ImGui.SmallButton($"↑##sup{i}")) moveUp = i;
+                    if (ImGui.SmallButton("↑##sup")) moveUp = i;
                     if (i == 0) ImGui.EndDisabled();
                     ImGui.SameLine(0, 3);
                     if (i == Cfg.PurchaseGoals.Count - 1) ImGui.BeginDisabled();
-                    if (ImGui.SmallButton($"↓##sdn{i}")) moveDown = i;
+                    if (ImGui.SmallButton("↓##sdn")) moveDown = i;
                     if (i == Cfg.PurchaseGoals.Count - 1) ImGui.EndDisabled();
                     ImGui.SameLine(0, 3);
-                    if (ImGui.SmallButton($"×##del{i}")) removeAt = i;
+                    if (ImGui.SmallButton("×##del")) removeAt = i;
                     if (ImGui.IsItemHovered()) ImGui.SetTooltip("Remove");
+
+                    ImGui.PopID();
                 }
                 ImGui.EndTable();
-                if (removeAt >= 0) { Cfg.PurchaseGoals.RemoveAt(removeAt); Cfg.Save(); }
-                else if (moveUp > 0) { Swap(Cfg.PurchaseGoals, moveUp, moveUp - 1); Cfg.Save(); }
-                else if (moveDown >= 0 && moveDown + 1 < Cfg.PurchaseGoals.Count) { Swap(Cfg.PurchaseGoals, moveDown, moveDown + 1); Cfg.Save(); }
+                if (!shopLocked)
+                {
+                    if (removeAt >= 0) { Cfg.PurchaseGoals.RemoveAt(removeAt); Cfg.Save(); }
+                    else if (moveUp > 0) { Swap(Cfg.PurchaseGoals, moveUp, moveUp - 1); Cfg.Save(); }
+                    else if (moveDown >= 0 && moveDown + 1 < Cfg.PurchaseGoals.Count) { Swap(Cfg.PurchaseGoals, moveDown, moveDown + 1); Cfg.Save(); }
+                }
             }
 
             ImGui.Spacing();
             if (AccentButton("+ Add Goal##addgoal", ActionBtn, new Vector2(120, 0)))
             { Cfg.PurchaseGoals.Add(new Configuration.PurchaseGoal()); Cfg.Save(); }
+            if (shopLocked) ImGui.EndDisabled();
         }
         EndCard();
 
@@ -1585,7 +1667,7 @@ public sealed class MainWindow : Window
             ImGui.TableSetColumnIndex(1);
             if (BeginCard("##set_repair"))
             {
-                var worst = ItemHelper.LowestEquippedCondition();
+                var worst = CachedWorstGear();
                 CardHeader("Gear Repair", worst >= 0 ? $"Lowest: {worst}%" : "—",
                            worst >= 0 ? (worst < Cfg.RepairThreshold ? Red : Green) : Gray);
 

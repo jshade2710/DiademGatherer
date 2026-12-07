@@ -24,7 +24,7 @@ public static unsafe class GameUiHelper
         return addon != null && addon->IsVisible;
     }
 
-    public static bool FireCallback(string addonName, bool updateState, params int[] ints)
+    public static bool FireCallback(string addonName, bool updateState, params ReadOnlySpan<int> ints)
     {
         var addon = GetAddon(addonName);
         if (addon == null || !addon->IsVisible) return false;
@@ -38,7 +38,18 @@ public static unsafe class GameUiHelper
         }
 
         addon->FireCallback((uint)ints.Length, values, updateState);
-        Plugin.Log.Debug($"Callback {addonName} [{string.Join(",", ints)}]");
+        return true;
+    }
+
+    private static bool TryReadUInt(AtkUnitBase* addon, int idx, out uint value)
+    {
+        value = 0;
+        if (addon == null || addon->AtkValues == null || idx < 0 || idx >= addon->AtkValuesCount)
+            return false;
+        var v = addon->AtkValues[idx];
+        if (v.Type != AtkValueType.UInt && v.Type != AtkValueType.Int)
+            return false;
+        value = v.UInt;
         return true;
     }
 
@@ -52,16 +63,18 @@ public static unsafe class GameUiHelper
         if (addon == null || !addon->IsVisible) return false;
 
         FireAddonEvent(addon, AtkEventType.MouseDown);
-        FireAddonEvent(addon, AtkEventType.MouseUp);
-        FireAddonEvent(addon, AtkEventType.MouseClick);
+        if (addon->IsVisible) FireAddonEvent(addon, AtkEventType.MouseUp);
+        if (addon->IsVisible) FireAddonEvent(addon, AtkEventType.MouseClick);
         return true;
     }
 
     private static void FireAddonEvent(AtkUnitBase* addon, AtkEventType type)
     {
+        var stage = AtkStage.Instance();
+        if (stage == null) return;
         var evt = stackalloc AtkEvent[1];
         evt[0].Listener = (AtkEventListener*)addon;
-        evt[0].Target   = &AtkStage.Instance()->AtkEventTarget;
+        evt[0].Target   = &stage->AtkEventTarget;
         var data = stackalloc AtkEventData[1];
         addon->ReceiveEvent(type, 0, evt, data);
     }
@@ -105,11 +118,11 @@ public static unsafe class GameUiHelper
     {
         text = string.Empty;
         var addon = GetAddon("SelectYesno");
-        if (addon == null || !addon->IsVisible || addon->AtkValuesCount < 1) return false;
+        if (addon == null || !addon->IsVisible || addon->AtkValues == null || addon->AtkValuesCount < 1) return false;
         try
         {
             var v = addon->AtkValues[0];
-            if (v.Type != AtkValueType.String) return false;
+            if (v.Type != AtkValueType.String || v.String.Value == null) return false;
             text = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value);
             return true;
         }
@@ -129,16 +142,19 @@ public static unsafe class GameUiHelper
         try { CollectTextNodes(&addon->UldManager, parts, 0); }
         catch { /* best effort */ }
 
-        for (var i = 0; i < addon->AtkValuesCount; i++)
+        if (addon->AtkValues != null)
         {
-            var v = addon->AtkValues[i];
-            if (v.Type != AtkValueType.String || v.String.Value == null) continue;
-            try
+            for (var i = 0; i < addon->AtkValuesCount; i++)
             {
-                var s = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value);
-                if (!string.IsNullOrWhiteSpace(s)) parts.Add(s.Trim());
+                var v = addon->AtkValues[i];
+                if (v.Type != AtkValueType.String || v.String.Value == null) continue;
+                try
+                {
+                    var s = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value);
+                    if (!string.IsNullOrWhiteSpace(s)) parts.Add(s.Trim());
+                }
+                catch { /* ignore */ }
             }
-            catch { /* ignore */ }
         }
 
         return string.Join(" | ", parts);
@@ -150,7 +166,9 @@ public static unsafe class GameUiHelper
     // Open the in-duty ContentsFinderMenu window (needed before ClickLeaveDuty).
     public static void ShowDutyMenu()
     {
-        var agent = AgentModule.Instance()->GetAgentByInternalId(AgentId.ContentsFinderMenu);
+        var mod = AgentModule.Instance();
+        if (mod == null) return;
+        var agent = mod->GetAgentByInternalId(AgentId.ContentsFinderMenu);
         if (agent != null) agent->Show();
     }
 
@@ -170,7 +188,7 @@ public static unsafe class GameUiHelper
 
     // FireCallback without the IsVisible gate, for addons that are present but
     // still animating. Only use where a stray callback is harmless.
-    private static void FireCallbackUnchecked(AtkUnitBase* addon, string name, bool updateState, params int[] ints)
+    private static void FireCallbackUnchecked(AtkUnitBase* addon, string name, bool updateState, params ReadOnlySpan<int> ints)
     {
         var count  = ints.Length == 0 ? 1 : ints.Length;
         var values = stackalloc AtkValue[count];
@@ -181,7 +199,6 @@ public static unsafe class GameUiHelper
         }
 
         addon->FireCallback((uint)ints.Length, values, updateState);
-        Plugin.Log.Debug($"Callback {name} [{string.Join(",", ints)}] (unchecked)");
     }
 
     // Aetheromatic Auger gauge, read from the Diadem HUD element the same way
@@ -238,23 +255,19 @@ public static unsafe class GameUiHelper
     public static int InspectAccumulatedScore()
     {
         var addon = GetAddon("HWDGathereInspect");
-        if (addon == null || !addon->IsVisible || addon->AtkValuesCount <= InspectScoreIdx) return -1;
-        try
-        {
-            var v = (int)addon->AtkValues[InspectScoreIdx].UInt;
-            // Scores can finish above the 500,000 cap (not clamped by the game);
-            // keep a generous sanity ceiling to reject wrong-field garbage.
-            return v >= 0 && v <= 9_999_999 ? v : -1;
-        }
-        catch { return -1; }
+        if (addon == null || !addon->IsVisible || !TryReadUInt(addon, InspectScoreIdx, out var raw)) return -1;
+        var v = (int)raw;
+        // Scores can finish above the 500,000 cap (not clamped by the game);
+        // keep a generous sanity ceiling to reject wrong-field garbage.
+        return v >= 0 && v <= 9_999_999 ? v : -1;
     }
 
     // Currently selected tab (0 = miner, 1 = botanist, 2 = fisher); -1 if closed.
     public static int InspectActiveTab()
     {
         var addon = GetAddon("HWDGathereInspect");
-        if (addon == null || !addon->IsVisible || addon->AtkValuesCount < 2) return -1;
-        return (int)addon->AtkValues[1].UInt;
+        if (addon == null || !addon->IsVisible || !TryReadUInt(addon, 1, out var tab)) return -1;
+        return (int)tab;
     }
 
     // Whether a button component is currently enabled (e.g. Auto-submit greys
@@ -262,11 +275,14 @@ public static unsafe class GameUiHelper
     public static bool IsButtonEnabled(string addonName, uint nodeId)
     {
         var addon = GetAddon(addonName);
-        if (addon == null) return false;
+        if (addon == null || !addon->IsVisible) return false;
         var node = addon->GetNodeById(nodeId);
         if (node == null || (ushort)node->Type < 1000) return false; // must be a component node
         var comp = ((AtkComponentNode*)node)->Component;
         if (comp == null) return false;
+        var info = (AtkUldComponentInfo*)comp->UldManager.Objects;
+        if (info == null || info->ComponentType is not (ComponentType.Button or ComponentType.RadioButton or ComponentType.CheckBox))
+            return false;
         return ((AtkComponentButton*)comp)->IsEnabled;
     }
 
@@ -274,7 +290,7 @@ public static unsafe class GameUiHelper
     public static bool ClickButton(string addonName, uint nodeId)
     {
         var addon = GetAddon(addonName);
-        if (addon == null) return false;
+        if (addon == null || !addon->IsVisible) return false;
 
         var node = addon->GetNodeById(nodeId);
         if (node == null || (ushort)node->Type < 1000) return false; // must be a component node
@@ -306,11 +322,11 @@ public static unsafe class GameUiHelper
     public static int SupplyScripCount()
     {
         var addon = GetAddon("HWDSupply");
-        if (addon == null || !addon->IsVisible || addon->AtkValuesCount <= 2) return -1;
+        if (addon == null || !addon->IsVisible || addon->AtkValues == null || addon->AtkValuesCount <= 2) return -1;
         try
         {
             var v = addon->AtkValues[2];
-            if (v.Type != AtkValueType.String) return -1;
+            if (v.Type != AtkValueType.String || v.String.Value == null) return -1;
             var s = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value);
             var slash = s.IndexOf('/');
             var num = (slash > 0 ? s[..slash] : s).Replace(",", "").Trim();
@@ -327,13 +343,9 @@ public static unsafe class GameUiHelper
     public static int SupplyActiveTab()
     {
         var addon = GetAddon("HWDSupply");
-        if (addon == null || !addon->IsVisible || addon->AtkValuesCount <= SupplyTabIdx) return -1;
-        try
-        {
-            var v = (int)addon->AtkValues[SupplyTabIdx].UInt;
-            return v >= 0 && v <= 7 ? v : -1;
-        }
-        catch { return -1; }
+        if (addon == null || !addon->IsVisible || !TryReadUInt(addon, SupplyTabIdx, out var raw)) return -1;
+        var v = (int)raw;
+        return v >= 0 && v <= 7 ? v : -1;
     }
 
     // Accumulated score of the class tab currently shown; -1 if unreadable.
@@ -367,20 +379,21 @@ public static unsafe class GameUiHelper
         return -1;
     }
 
-    // A score is a bare integer in 0..999,999. Anything else — a range like
-    // "1200-1399", a fraction like "1/10" — is a different field entirely.
+    // A score is a bare integer in 0..9,999,999 (scores are not clamped at 500k
+    // and can reach 7 digits). Anything else — a range like "1200-1399" or a
+    // fraction like "1/10" — is a different field entirely.
     private static bool TryParseScore(string s, out int value)
     {
         value = -1;
         s = s.Replace(",", "").Trim();
-        if (s.Length == 0 || s.Length > 6) return false;
+        if (s.Length == 0 || s.Length > 7) return false;
         foreach (var c in s) if (c < '0' || c > '9') return false;
         return int.TryParse(s, out value);
     }
 
     private static void CollectTextNodes(AtkUldManager* uld, List<string> into, int depth)
     {
-        if (uld == null || depth > 4) return;
+        if (uld == null || uld->NodeList == null || depth > 4) return;
         for (var i = 0; i < uld->NodeListCount; i++)
         {
             var node = uld->NodeList[i];
@@ -430,13 +443,13 @@ public static unsafe class GameUiHelper
     public static bool SupplyRow0NameContains(string contains)
     {
         var addon = GetAddon("HWDSupply");
-        if (addon == null || !addon->IsVisible) return false;
+        if (addon == null || !addon->IsVisible || addon->AtkValues == null) return false;
         var idx = SupplyRowBase + 2; // name field
         if (addon->AtkValuesCount <= idx) return false;
         try
         {
             var v = addon->AtkValues[idx];
-            if (v.Type != AtkValueType.String) return false;
+            if (v.Type != AtkValueType.String || v.String.Value == null) return false;
             var name = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value);
             return name.Contains(contains, StringComparison.OrdinalIgnoreCase);
         }
@@ -463,13 +476,14 @@ public static unsafe class GameUiHelper
     {
         if (cellIndex < 0 || cellIndex >= LotteryCellNodes.Length) return false;
         var addon = GetAddon("HWDLottery");
-        if (addon == null) return false;
+        if (addon == null || !addon->IsVisible) return false;
         var node = addon->GetNodeById(LotteryCellNodes[cellIndex]);
         if (node == null || (ushort)node->Type < 1000) return false;
         var comp = ((AtkComponentNode*)node)->Component;
         if (comp == null) return false;
 
         var uld = &comp->UldManager;
+        if (uld->NodeList == null) return false;
         for (var i = 0; i < uld->NodeListCount; i++)
         {
             var child = uld->NodeList[i];
@@ -492,11 +506,10 @@ public static unsafe class GameUiHelper
     public static bool LotteryScratched()
     {
         var addon = GetAddon("HWDLottery");
-        if (addon == null || !addon->IsVisible || addon->AtkValuesCount <= 36) return false;
+        if (addon == null || !addon->IsVisible || addon->AtkValues == null || addon->AtkValuesCount <= 36) return false;
         for (var i = 32; i <= 36; i++)
         {
-            try { if (addon->AtkValues[i].UInt != 0) return true; }
-            catch { /* ignore */ }
+            if (TryReadUInt(addon, i, out var val) && val != 0) return true;
         }
         return false;
     }
@@ -521,9 +534,9 @@ public static unsafe class GameUiHelper
     public static int FindShopItemIndex(string itemName)
     {
         var addon = GetAddon("ShopExchangeCurrency");
-        if (addon == null || !addon->IsVisible) return -1;
+        if (addon == null || !addon->IsVisible || addon->AtkValues == null) return -1;
 
-        int count = addon->AtkValuesCount > 3 ? (int)addon->AtkValues[3].UInt : 0;
+        int count = TryReadUInt(addon, 3, out var rawCount) ? (int)rawCount : 0;
         if (count <= 0) return -1;
 
         // Locate the matching name string (exact match first so substrings like
@@ -535,7 +548,7 @@ public static unsafe class GameUiHelper
         for (var i = 4; i < addon->AtkValuesCount; i++)
         {
             var v = addon->AtkValues[i];
-            if (v.Type != AtkValueType.String) continue;
+            if (v.Type != AtkValueType.String || v.String.Value == null) continue;
             string text;
             try { text = MemoryHelper.ReadStringNullTerminated((nint)v.String.Value); }
             catch { continue; }
@@ -585,6 +598,7 @@ public static unsafe class GameUiHelper
         if (addon == null) return 0;
 
         var uld = &addon->UldManager;
+        if (uld->NodeList == null) return 0;
         for (var i = 0; i < uld->NodeListCount; i++)
         {
             var node = uld->NodeList[i];
@@ -621,23 +635,21 @@ public static unsafe class GameUiHelper
     public static int GatheringIntegrity()
     {
         var addon = GetAddon("Gathering");
-        if (addon == null || !addon->IsVisible || addon->AtkValuesCount <= GatherIntegrityIdx) return -1;
-        try { return (int)addon->AtkValues[GatherIntegrityIdx].UInt; }
-        catch { return -1; }
+        if (addon == null || !addon->IsVisible || !TryReadUInt(addon, GatherIntegrityIdx, out var val)) return -1;
+        return (int)val;
     }
 
     // Slot indices (0..7) that currently hold a gatherable item.
     public static List<int> GatheringItemSlots()
     {
-        var list = new List<int>();
+        var list = new List<int>(GatherSlotCount);
         var addon = GetAddon("Gathering");
-        if (addon == null || !addon->IsVisible) return list;
+        if (addon == null || !addon->IsVisible || addon->AtkValues == null) return list;
         for (var i = 0; i < GatherSlotCount; i++)
         {
             var idx = GatherSlotBase + i * GatherSlotStride + 1; // ItemId within the slot
             if (idx >= addon->AtkValuesCount) break;
-            try { if (addon->AtkValues[idx].UInt != 0) list.Add(i); }
-            catch { /* ignore */ }
+            if (TryReadUInt(addon, idx, out var itemId) && itemId != 0) list.Add(i);
         }
         return list;
     }
@@ -648,9 +660,7 @@ public static unsafe class GameUiHelper
         var addon = GetAddon("Gathering");
         if (addon == null || !addon->IsVisible) return 0;
         var idx = GatherSlotBase + slot * GatherSlotStride + 1;
-        if (idx < 0 || idx >= addon->AtkValuesCount) return 0;
-        try { return addon->AtkValues[idx].UInt; }
-        catch { return 0; }
+        return TryReadUInt(addon, idx, out var itemId) ? itemId : 0;
     }
 
     // Gather item slot `index` (0..7) from the open node.
@@ -672,7 +682,7 @@ public static unsafe class GameUiHelper
             if (!obj.IsTargetable) continue;
             if (!obj.Name.TextValue.Contains(name, StringComparison.OrdinalIgnoreCase)) continue;
 
-            var d = System.Numerics.Vector3.Distance(pos, obj.Position);
+            var d = System.Numerics.Vector3.DistanceSquared(pos, obj.Position);
             if (d < bestDist) { best = obj; bestDist = d; }
         }
         return best;
@@ -710,7 +720,9 @@ public static unsafe class GameUiHelper
         var obj = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)objectAddress;
         ts->Target = obj;
 
-        var me = Control.Instance()->LocalPlayer;
+        var ctrl = Control.Instance();
+        if (ctrl == null) return;
+        var me = ctrl->LocalPlayer;
         if (me == null) return;
 
         // Game headings are radians, zero pointing south (+Z), growing clockwise.

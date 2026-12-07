@@ -32,19 +32,20 @@ public class SavedVector3
 
     public override string ToString() => $"{X:F1}, {Y:F1}, {Z:F1}";
 
+    private static readonly string[] CompassWinds =
+    {
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+    };
+
     // Human-readable 16-wind compass label for FFXIV's world heading
     // (0 = +Z South, +π/2 = +X East, ±π = -Z North, -π/2 = -X West).
     public static string CompassLabel(float headingRadians)
     {
-        string[] winds =
-        {
-            "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-            "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
-        };
         var cwFromNorth = MathF.Atan2(MathF.Sin(headingRadians), -MathF.Cos(headingRadians));
         if (cwFromNorth < 0f) cwFromNorth += MathF.Tau;
         var idx = (int)MathF.Round(cwFromNorth / (MathF.Tau / 16f)) % 16;
-        return winds[idx];
+        return CompassWinds[idx];
     }
 
     // Shortest unsigned angular distance in [0, π], wrap-safe across ±π (North).

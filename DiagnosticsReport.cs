@@ -17,8 +17,21 @@ public static class DiagnosticsReport
 
     public static string FileName => "diadem-report.txt";
 
-    private static string XivLauncherDir
-        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncher");
+    private static string ResolveXivLauncherDir()
+    {
+        try
+        {
+            // Plugin config lives at <XIVLauncher>/pluginConfigs/<Plugin>
+            var cfgDir = Plugin.PluginInterface.GetPluginConfigDirectory();
+            var root = Directory.GetParent(cfgDir)?.Parent?.FullName;
+            if (!string.IsNullOrEmpty(root) && Directory.Exists(root))
+                return root;
+        }
+        catch { /* fall back */ }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncher");
+    }
+
+    private static string XivLauncherDir => ResolveXivLauncherDir();
 
     private static string DalamudLogPath => Path.Combine(XivLauncherDir, "dalamud.log");
 
@@ -158,26 +171,44 @@ public static class DiagnosticsReport
             sb.AppendLine($"(couldn't read {DalamudLogPath}: {ex.Message})");
         }
 
-        var path = Path.Combine(Plugin.PluginInterface.GetPluginConfigDirectory(), FileName);
+        var cfgDir = Plugin.PluginInterface.GetPluginConfigDirectory();
+        Directory.CreateDirectory(cfgDir);
+        var path = Path.Combine(cfgDir, FileName);
         File.WriteAllText(path, sb.ToString());
         return path;
     }
 
     // Dalamud keeps the log open for writing, so it must be opened shared or the
-    // read fails outright.
-    private static List<string> TailPluginLog(int max)
+    // read fails outright. Cap the read window to the last 8 MB so huge debug
+    // logs don't stall the UI thread.
+    private const long MaxLogScanBytes = 8 * 1024 * 1024;
+
+    private static Queue<string> TailPluginLog(int max)
     {
         var kept = new Queue<string>(max);
         using var fs = new FileStream(DalamudLogPath, FileMode.Open,
                                       FileAccess.Read, FileShare.ReadWrite);
-        using var sr = new StreamReader(fs);
+        if (fs.Length > MaxLogScanBytes)
+        {
+            fs.Seek(-MaxLogScanBytes, SeekOrigin.End);
+            using var skip = new StreamReader(fs, leaveOpen: true);
+            skip.ReadLine(); // discard partial first line after seek
+            while (skip.ReadLine() is { } line)
+            {
+                if (!line.Contains(Tag, StringComparison.Ordinal)) continue;
+                if (kept.Count == max) kept.Dequeue();
+                kept.Enqueue(line);
+            }
+            return kept;
+        }
 
+        using var sr = new StreamReader(fs);
         while (sr.ReadLine() is { } line)
         {
             if (!line.Contains(Tag, StringComparison.Ordinal)) continue;
             if (kept.Count == max) kept.Dequeue();
             kept.Enqueue(line);
         }
-        return kept.ToList();
+        return kept;
     }
 }

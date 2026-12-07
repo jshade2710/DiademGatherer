@@ -158,7 +158,7 @@ public sealed class SkillCaster
         var am = ActionManager.Instance();
         if (am == null) { why = "ActionManager unavailable"; return false; }
 
-        var status = am->GetActionStatus(ActionType.Action, actionId);
+        var status = am->GetActionStatus(ActionType.Action, actionId, targetId);
         if (status != 0)
         {
             why = $"GetActionStatus={status} ({ActionStatusText(status)})";

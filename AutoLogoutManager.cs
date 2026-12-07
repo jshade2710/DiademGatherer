@@ -19,13 +19,23 @@ public sealed class AutoLogoutManager
     private int      _attempts;
 
     private const int MaxAttempts = 30;
+    private static readonly string[] BlockingWindows =
+    {
+        "HWDSupply", "HWDGathereInspect", "ShopExchangeCurrency", "HWDLottery", "Repair",
+    };
 
     public bool      IsPending     => _pending;
     public bool      IsExecuting   => _pending && _executing;
     public string    Reason        => _reason;
-    public TimeSpan? TimeRemaining => _pending
-        ? (_logoutAt > DateTime.UtcNow ? _logoutAt - DateTime.UtcNow : TimeSpan.Zero)
-        : null;
+    public TimeSpan? TimeRemaining
+    {
+        get
+        {
+            if (!_pending) return null;
+            var rem = _logoutAt - DateTime.UtcNow;
+            return rem > TimeSpan.Zero ? rem : TimeSpan.Zero;
+        }
+    }
 
     public AutoLogoutManager(Configuration config) => _config = config;
 
@@ -108,7 +118,10 @@ public sealed class AutoLogoutManager
                 GameUiHelper.CloseAddon("Gathering");
                 return;
             }
-            if (GameUiHelper.IsVisible("SelectYesno"))
+            if (GameUiHelper.TryGetSelectYesnoText(out var leavePrompt)
+                && !leavePrompt.Contains("party", StringComparison.OrdinalIgnoreCase)
+                && !leavePrompt.Contains("trade", StringComparison.OrdinalIgnoreCase)
+                && !leavePrompt.Contains("teleport", StringComparison.OrdinalIgnoreCase))
             {
                 GameUiHelper.ClickYes();
                 return;
@@ -128,7 +141,7 @@ public sealed class AutoLogoutManager
         }
 
         // Close any leftover Firmament service windows that could block logout.
-        foreach (var win in new[] { "HWDSupply", "HWDGathereInspect", "ShopExchangeCurrency", "HWDLottery", "Repair" })
+        foreach (var win in BlockingWindows)
         {
             if (GameUiHelper.IsVisible(win))
             {

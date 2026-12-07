@@ -49,6 +49,11 @@ public sealed class ShopRunner
         _nav    = nav;
     }
 
+    // True if at least one purchase was confirmed during this Begin()→Tick() trip.
+    // Callers use this to avoid looping back to Enie when nothing could be bought
+    // (e.g. scrips below cheapest pending goal or inventory full).
+    public bool MadeAnyPurchase { get; private set; }
+
     public void Begin()
     {
         _startedAt       = DateTime.UtcNow;
@@ -59,6 +64,7 @@ public sealed class ShopRunner
         _buyQty          = 0;
         _buyQtyCap       = 0;
         _buyGoalRef      = null;
+        MadeAnyPurchase  = false;
         _skip.Clear();
         _unavailable.Clear();
         _gearTab = 0;
@@ -133,8 +139,10 @@ public sealed class ShopRunner
             if (ItemHelper.ScripCount() < MinScripPrice) { CloseShop(); return true; }
             Plugin.Log.Information($"\"{_buyGoal}\" wouldn't buy — skipping.");
             _skip.Add(_buyGoal);
-            _buyQty    = 0;
-            _buyQtyCap = 0;
+            _buyGoal    = "";
+            _buyQty     = 0;
+            _buyQtyCap  = 0;
+            _buyGoalRef = null;
             return false;
         }
 
@@ -231,18 +239,20 @@ public sealed class ShopRunner
     // the one that commits the count; a second prompt for the same buy doesn't.
     private void HandleConfirm(string text)
     {
-        var ours = _awaitingConfirm;   // first confirm for the buy we just fired
-        _awaitingConfirm = false;
-
-        // Registerable item already claimed: OK it (the buy still gives the item).
+        // Registerable item already claimed: OK the warning, but keep
+        // _awaitingConfirm intact so the actual "Exchange N scrips?" dialog
+        // that follows still runs all item/price/affordability checks and
+        // commits the buy once.
         if (text.Contains("already acquired", StringComparison.OrdinalIgnoreCase)
             || text.Contains("already obtained", StringComparison.OrdinalIgnoreCase))
         {
             GameUiHelper.ClickYes(); // "OK"
-            if (ours) CommitBuy();
             _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
             return;
         }
+
+        var ours = _awaitingConfirm;   // confirm for the buy we just fired
+        _awaitingConfirm = false;
 
         // "Exchange N skybuilders' scrips for the following item?" — verify
         // BOTH the item name (from SelectYesno's full visible text, since
@@ -251,6 +261,16 @@ public sealed class ShopRunner
         // item.
         if (TryParsePrice(text, out var total))
         {
+            // Delayed dialog arriving after RejectTimeout already abandoned the
+            // buy — decline so we never spend scrips without decrementing Target.
+            if (!ours || _buyQty < 1)
+            {
+                GameUiHelper.ClickNo();
+                Plugin.Log.Warning($"Declined unexpected/late shop confirm ({total:N0} scrips).");
+                _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
+                return;
+            }
+
             var fullText = GameUiHelper.GetSelectYesnoFullText();
             if (!string.IsNullOrEmpty(_buyGoal) && !ItemHelper.MatchesConfirmText(_buyGoal, fullText))
             {
@@ -267,53 +287,50 @@ public sealed class ShopRunner
                 return;
             }
 
-            if (ours && _buyQty >= 1)
+            var knownPrice = ShopCatalog.PriceOf(_buyGoal);
+            if (knownPrice > 0 && total != knownPrice * _buyQty)
             {
-                var knownPrice = ShopCatalog.PriceOf(_buyGoal);
-                if (knownPrice > 0 && total != knownPrice * _buyQty)
-                {
-                    GameUiHelper.ClickNo();
-                    Plugin.ChatGui.PrintError(
-                        $"[DiademGatherer] Price mismatch for {_buyQty}x \"{_buyGoal}\" " +
-                        $"(expected {knownPrice * _buyQty:N0}, shop asked {total:N0}) — declined it.");
-                    Plugin.Log.Warning(
-                        $"Shop confirm price mismatch for {_buyQty}x \"{_buyGoal}\": expected {knownPrice * _buyQty}, got {total}. Prompt: \"{text}\"");
-                    _skip.Add(_buyGoal);
-                    _buyQty     = 0;
-                    _buyQtyCap  = 0;
-                    _buyGoalRef = null;
-                    _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
-                    return;
-                }
-
-                var scrips = ItemHelper.ScripCount();
-                if (total <= scrips)
-                {
-                    GameUiHelper.ClickYes();
-                    CommitBuy();
-                    _step = DateTime.UtcNow + TimeSpan.FromSeconds(1.0);
-                    return;
-                }
-
-                // Safety (only reachable for an unknown-price item): can't afford
-                // this many — decline and drop to what the scrips cover.
-                var unit       = Math.Max(1, total / _buyQty);
-                var affordable = scrips / unit;
                 GameUiHelper.ClickNo();
-                if (affordable >= 1)
-                {
-                    _buyQtyCap = affordable; // TickShopOpen re-fires at this ceiling
-                }
-                else
-                {
-                    Plugin.Log.Information($"Can't afford one \"{_buyGoal}\" ({unit}, have {scrips}) — skipping.");
-                    _skip.Add(_buyGoal);
-                    _buyQty    = 0;
-                    _buyQtyCap = 0;
-                }
-                _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.5);
+                Plugin.ChatGui.PrintError(
+                    $"[DiademGatherer] Price mismatch for {_buyQty}x \"{_buyGoal}\" " +
+                    $"(expected {knownPrice * _buyQty:N0}, shop asked {total:N0}) — declined it.");
+                Plugin.Log.Warning(
+                    $"Shop confirm price mismatch for {_buyQty}x \"{_buyGoal}\": expected {knownPrice * _buyQty}, got {total}. Prompt: \"{text}\"");
+                _skip.Add(_buyGoal);
+                _buyQty     = 0;
+                _buyQtyCap  = 0;
+                _buyGoalRef = null;
+                _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
                 return;
             }
+
+            var scrips = ItemHelper.ScripCount();
+            if (total <= scrips)
+            {
+                GameUiHelper.ClickYes();
+                CommitBuy();
+                _step = DateTime.UtcNow + TimeSpan.FromSeconds(1.0);
+                return;
+            }
+
+            // Safety (only reachable for an unknown-price item): can't afford
+            // this many — decline and drop to what the scrips cover.
+            var unit       = Math.Max(1, total / _buyQty);
+            var affordable = scrips / unit;
+            GameUiHelper.ClickNo();
+            if (affordable >= 1)
+            {
+                _buyQtyCap = affordable; // TickShopOpen re-fires at this ceiling
+            }
+            else
+            {
+                Plugin.Log.Information($"Can't afford one \"{_buyGoal}\" ({unit}, have {scrips}) — skipping.");
+                _skip.Add(_buyGoal);
+                _buyQty    = 0;
+                _buyQtyCap = 0;
+            }
+            _step = DateTime.UtcNow + TimeSpan.FromSeconds(0.5);
+            return;
         }
 
         // Anything else — accept, and commit if it was our buy so we can't loop.
@@ -327,6 +344,8 @@ public sealed class ShopRunner
     // prompt for the same buy from decrementing twice.
     private void CommitBuy()
     {
+        MadeAnyPurchase = true;
+        _startedAt      = DateTime.UtcNow; // extend timeout while actively making purchases
         if (_buyGoalRef != null)
         {
             if (_buyGoalRef.KeepBuying)

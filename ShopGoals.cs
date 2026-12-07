@@ -71,14 +71,21 @@ public static class ShopGoals
     public static int NextShopWithPending(
         Configuration cfg, HashSet<string> skip, HashSet<int> unavailable)
     {
-        for (var s = 0; s <= 2; s++)
+        for (var s = 0; s < Configuration.ShopNames.Length; s++)
             if (!unavailable.Contains(s) && NextPending(cfg, s, skip, unavailable) != null)
                 return s;
         return -1;
     }
 
-    // Gate only: is there anything left to buy?
+    // Gate only: is there anything left to buy? Zero-allocation scan (safe on ImGui hot path).
     public static bool AnyPending(Configuration cfg)
-        => cfg.EnableShopping
-        && NextPending(cfg, null, new HashSet<string>(), new HashSet<int>()) != null;
+    {
+        if (!cfg.EnableShopping) return false;
+        foreach (var g in cfg.PurchaseGoals)
+        {
+            if (!g.Enabled || string.IsNullOrWhiteSpace(g.ItemName)) continue;
+            if (g.KeepBuying || g.Target > 0) return true;
+        }
+        return false;
+    }
 }

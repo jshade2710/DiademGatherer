@@ -43,6 +43,7 @@ public sealed partial class RouteManager
         _selectClicks        = 0;
         _selectLockoutUntil  = DateTime.MinValue;
         _certInterrupted     = false;
+        _certShopBlocked     = false;
         _leaveQuitTries      = 0;
         _isInitialDiademEntry = false;
         SetState(BotState.ReinstanceLeaving);
@@ -112,8 +113,14 @@ public sealed partial class RouteManager
             return;
         }
 
-        // Leave-duty confirmation may pop a Yes/No.
-        if (GameUiHelper.IsVisible("SelectYesno")) { GameUiHelper.ClickYes(); PaceUi(); return; }
+        // Leave-duty confirmation may pop a Yes/No — guard against unrelated prompts.
+        if (GameUiHelper.TryGetSelectYesnoText(out var leavePrompt)
+            && IsSafeReinstanceConfirm(leavePrompt))
+        {
+            GameUiHelper.ClickYes();
+            PaceUi();
+            return;
+        }
 
         if (GameUiHelper.ClickLeaveDuty())
         {
@@ -201,13 +208,27 @@ public sealed partial class RouteManager
     // certification never overflows into "you cannot carry any more".
     private const int ScripCap          = 10_000;
     private const int CertScripHeadroom = 2_000;
+    private bool _certShopBlocked;
 
     private bool NeedsScripDumpBeforeCert()
     {
+        if (_certShopBlocked) return false;                 // already tried shopping and nothing could be bought
         if (!ShopGoals.AnyPending(_config)) return false;   // nothing to spend them on
         var scrips = ItemHelper.ScripCount();
         if (scrips < 0) return false;
         return scrips >= Math.Min(_config.ScripDumpAt, ScripCap - CertScripHeadroom);
+    }
+
+    private static bool IsSafeReinstanceConfirm(string prompt)
+    {
+        // Reject stray social/world prompts that should never be auto-accepted.
+        return !prompt.Contains("party", StringComparison.OrdinalIgnoreCase)
+            && !prompt.Contains("trade", StringComparison.OrdinalIgnoreCase)
+            && !prompt.Contains("teleport", StringComparison.OrdinalIgnoreCase)
+            && !prompt.Contains("free company", StringComparison.OrdinalIgnoreCase)
+            && !prompt.Contains("friend", StringComparison.OrdinalIgnoreCase)
+            && !prompt.Contains("duel", StringComparison.OrdinalIgnoreCase)
+            && !prompt.Contains("meld", StringComparison.OrdinalIgnoreCase);
     }
 
     private void HandleReinstanceWaitFirmament()
@@ -222,6 +243,7 @@ public sealed partial class RouteManager
             {
                 Plugin.Log.Debug("In the Firmament — certifying at Flotpassant first.");
                 _reinstanceStartedAt = DateTime.UtcNow;
+                _certShopBlocked     = false;
                 _certTab = 0; _certPhase = 0; _certRadioTry = 0; _certCycles = 0;
                 SetState(BotState.ReinstanceCertifying);
             }
@@ -386,7 +408,15 @@ public sealed partial class RouteManager
 
         GameUiHelper.RepairAll();
         _repairPhase++;
-        if (_repairPhase > 6) GameUiHelper.CloseAddon("Repair"); // stop poking a stuck window
+        if (_repairPhase > 6)
+        {
+            Plugin.ChatGui.PrintError(
+                "[DiademGatherer] Repair window didn't mend gear after 6 tries — continuing to Diadem.");
+            GameUiHelper.CloseAddon("Repair");
+            _selectClicks       = 0;
+            _selectLockoutUntil = DateTime.MinValue;
+            SetState(BotState.ReinstanceDialogue);
+        }
     }
 
     // ── Certification at Flotpassant ───────────────────────────────────────────
@@ -409,7 +439,13 @@ public sealed partial class RouteManager
         if (DateTime.UtcNow < _uiActionAt) return;
 
         // Submission confirms are fine to accept during certification.
-        if (GameUiHelper.IsVisible("SelectYesno")) { GameUiHelper.ClickYes(); PaceUi(); return; }
+        if (GameUiHelper.TryGetSelectYesnoText(out var certPrompt)
+            && IsSafeReinstanceConfirm(certPrompt))
+        {
+            GameUiHelper.ClickYes();
+            PaceUi();
+            return;
+        }
 
         if (GameUiHelper.IsVisible("HWDGathereInspect"))
         {
@@ -579,11 +615,21 @@ public sealed partial class RouteManager
         // We broke off certifying to avoid capping — go finish it first.
         if (_certInterrupted)
         {
-            _certInterrupted     = false;
-            _reinstanceStartedAt = DateTime.UtcNow;
-            _uiActionAt          = DateTime.UtcNow + TimeSpan.FromSeconds(1.5);
+            _certInterrupted = false;
+            if (!_shop.MadeAnyPurchase)
+            {
+                _certShopBlocked = true;
+                Plugin.ChatGui.Print(
+                    "[DiademGatherer] Couldn't spend scrips at Enie (unaffordable or bags full) — " +
+                    "returning to Flotpassant without retrying shop.");
+            }
+            else
+            {
+                _reinstanceStartedAt = DateTime.UtcNow;
+                Plugin.ChatGui.Print("[DiademGatherer] Scrips spent — back to Flotpassant to finish certifying.");
+            }
+            _uiActionAt = DateTime.UtcNow + TimeSpan.FromSeconds(1.5);
             _certPhase = 0; _certRadioTry = 0; _certCycles = 0; // reopen + reselect the tab
-            Plugin.ChatGui.Print("[DiademGatherer] Scrips spent — back to Flotpassant to finish certifying.");
             SetState(BotState.ReinstanceCertifying);
             return;
         }
@@ -603,11 +649,25 @@ public sealed partial class RouteManager
             return;
         }
 
-        if (IsZoning || DateTime.UtcNow < _uiActionAt) return;
+        if (IsZoning) return;
 
-        // Confirmation windows are always safe to answer.
+        // Pulled out of the Firmament somehow? Re-sync instead of hunting Aurvael in the wrong zone.
+        if (Plugin.ClientState.TerritoryType != DiademData.FirmamentTerritoryId)
+        {
+            SetState(BotState.ReinstanceWaitFirmament);
+            return;
+        }
+
+        if (DateTime.UtcNow < _uiActionAt) return;
+
+        // Confirmation windows are safe to answer (excluding stray social prompts).
         if (GameUiHelper.IsVisible("ContentsFinderConfirm")) { GameUiHelper.ClickCommence(); PaceUi(); return; }
-        if (GameUiHelper.IsVisible("SelectYesno"))           { GameUiHelper.ClickYes();      PaceUi(); return; }
+        if (GameUiHelper.TryGetSelectYesnoText(out var dlgPrompt) && IsSafeReinstanceConfirm(dlgPrompt))
+        {
+            GameUiHelper.ClickYes();
+            PaceUi();
+            return;
+        }
 
         if (GameUiHelper.IsVisible("SelectString"))
         {

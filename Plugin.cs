@@ -111,9 +111,8 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
-        AutoLogout.Cancel();
-        RouteManager.Dispose();
-        CraftingManager.Dispose();
+        // Unsubscribe all framework, command, and UI callbacks BEFORE tearing
+        // down the managers they reference.
         Framework.Update -= RouteManager.OnFrameworkUpdate;
         Framework.Update -= CraftingManager.OnFrameworkUpdate;
         Framework.Update -= AutoLogout.OnFrameworkUpdate;
@@ -122,6 +121,10 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenConfigUi -= OpenMainWindow;
         PluginInterface.UiBuilder.OpenMainUi   -= OpenMainWindow;
         _windowSystem.RemoveAllWindows();
+
+        AutoLogout.Cancel();
+        RouteManager.Dispose();
+        CraftingManager.Dispose();
         _navmesh.Dispose();
         _artisan.Dispose();
     }

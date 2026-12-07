@@ -141,27 +141,38 @@ public static class ShopCatalog
 
     public static int MinPrice { get; } = Items.Min(e => e.Price);
 
-    public static IEnumerable<Entry> ForShop(int shop)
+    private static readonly Dictionary<string, Entry> ByName = BuildByName();
+    private static readonly Entry[][] ByShop = BuildByShop();
+
+    private static Dictionary<string, Entry> BuildByName()
     {
+        var map = new Dictionary<string, Entry>(Items.Length, StringComparer.OrdinalIgnoreCase);
         foreach (var e in Items)
-            if (e.Shop == shop) yield return e;
+            map.TryAdd(e.Name, e);
+        return map;
     }
+
+    private static Entry[][] BuildByShop()
+    {
+        var shops = new List<Entry>[Configuration.ShopNames.Length];
+        for (var i = 0; i < shops.Length; i++) shops[i] = new List<Entry>();
+        foreach (var e in Items)
+            if (e.Shop >= 0 && e.Shop < shops.Length) shops[e.Shop].Add(e);
+        var result = new Entry[shops.Length][];
+        for (var i = 0; i < shops.Length; i++) result[i] = shops[i].ToArray();
+        return result;
+    }
+
+    public static Entry[] ForShop(int shop)
+        => shop >= 0 && shop < ByShop.Length ? ByShop[shop] : Array.Empty<Entry>();
 
     // Scrip price for an item, 0 if unknown/not recorded.
     public static int PriceOf(string name)
-    {
-        foreach (var e in Items)
-            if (string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) return e.Price;
-        return 0;
-    }
+        => !string.IsNullOrEmpty(name) && ByName.TryGetValue(name, out var e) ? e.Price : 0;
 
     // The shop an item belongs to, or -1 if it isn't catalogued.
     public static int ShopOf(string name)
-    {
-        foreach (var e in Items)
-            if (string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase)) return e.Shop;
-        return -1;
-    }
+        => !string.IsNullOrEmpty(name) && ByName.TryGetValue(name, out var e) ? e.Shop : -1;
 
     // Whether the shop lets this item be bought in bulk (has a quantity
     // stepper), from what the shop actually shows:

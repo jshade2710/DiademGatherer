@@ -45,6 +45,7 @@ public sealed class CraftingManager : IDisposable
     private DateTime _turnInStep = DateTime.MinValue; // pacing for turn-in clicks
     private int      _turnInPrev;                     // last observed bag count (incremental counting)
     private bool     _turnInInterrupted;              // paused mid-turn-in to spend scrips → resume at Potkin
+    private bool     _shopBlockedThisBatch;           // Enie couldn't spend anything → don't ping-pong back
     private DateTime _kupoStep   = DateTime.MinValue; // pacing for kupo clicks
     private int      _kupoPlays;                      // safety cap on cards per visit
     private DateTime _kupoProgress;                   // last meaningful kupo action
@@ -66,6 +67,8 @@ public sealed class CraftingManager : IDisposable
     private bool _resumeTurnInAfterKupo;
 
     private readonly ShopRunner _shop;
+    private readonly Action     _onReachedPotkin;
+    private readonly Action     _onReachedLizbeth;
 
     public int TurnInsTotal     { get; private set; }
     public int TurnInsSinceKupo { get; private set; }
@@ -108,11 +111,13 @@ public sealed class CraftingManager : IDisposable
 
     public CraftingManager(ArtisanIPC artisan, NavmeshIPC nav, Configuration config, AutoLogoutManager autoLogout)
     {
-        _artisan    = artisan;
-        _nav        = nav;
-        _config     = config;
-        _autoLogout = autoLogout;
-        _shop       = new ShopRunner(config, nav);
+        _artisan          = artisan;
+        _nav              = nav;
+        _config           = config;
+        _autoLogout       = autoLogout;
+        _shop             = new ShopRunner(config, nav);
+        _onReachedPotkin  = OnReachedPotkin;
+        _onReachedLizbeth = OnReachedLizbeth;
     }
 
     // ── Controls ───────────────────────────────────────────────────────────────
@@ -154,8 +159,9 @@ public sealed class CraftingManager : IDisposable
         TurnInsSinceKupo   = 0;
         _resumeTurnInAfterKupo = false;
         _artisanKicks      = 0;
-        _rekick            = false;
-        _turnInInterrupted = false;
+        _rekick               = false;
+        _turnInInterrupted    = false;
+        _shopBlockedThisBatch = false;
         _skippedGoals.Clear();
         // Remember where crafting happens so we can return after each excursion.
         _homePos           = Plugin.ObjectTable.LocalPlayer?.Position;
@@ -166,22 +172,28 @@ public sealed class CraftingManager : IDisposable
     public void Stop()
     {
         if (!_running) return;
-        _running  = false;
-        _kupoOnly = false;
-        _shopOnly = false;
+        _running               = false;
+        _kupoOnly              = false;
+        _shopOnly              = false;
+        _resumeTurnInAfterKupo = false;
+        _turnInInterrupted     = false;
+        _shopBlockedThisBatch  = false;
+        _goal                  = null;
         _artisan.StopCrafting();
         _nav.Stop();
         SetState(CraftState.Idle);
         Plugin.ChatGui.Print("[DiademGatherer] Crafting loop stopped.");
     }
 
-    // Manual override: skip the current kupo session and move on.
+    // Manual override: skip the current kupo session and move on cleanly
+    // through KupoWrapUp (honouring _kupoOnly and _resumeTurnInAfterKupo).
     public void ContinueFromKupo()
     {
         if (_state == CraftState.AwaitKupo)
         {
-            TurnInsSinceKupo = 0;
-            EnterShopStage();
+            if (GameUiHelper.IsVisible("HWDLottery"))
+                GameUiHelper.CloseAddon("HWDLottery");
+            FinishKupo("skipped by user");
         }
     }
 
@@ -210,6 +222,7 @@ public sealed class CraftingManager : IDisposable
             return;
         }
 
+        _autoLogout.Cancel();
         _running   = true;
         _kupoOnly  = true;
         _shopOnly  = false;
@@ -249,6 +262,7 @@ public sealed class CraftingManager : IDisposable
             return;
         }
 
+        _autoLogout.Cancel();
         _running           = true;
         _kupoOnly          = false;
         _shopOnly          = true;
@@ -277,13 +291,12 @@ public sealed class CraftingManager : IDisposable
         {
             case CraftState.StartBatch:  HandleStartBatch();  break;
             case CraftState.WaitArtisan: HandleWaitArtisan(); break;
-            case CraftState.GoToPotkin:  HandleGoTo(PotkinName,  CraftState.AwaitTurnIn, OnReachedPotkin);  break;
+            case CraftState.GoToPotkin:  HandleGoTo(PotkinName,  CraftState.AwaitTurnIn, _onReachedPotkin);  break;
             case CraftState.AwaitTurnIn: HandleAwaitTurnIn(); break;
-            case CraftState.GoToLizbeth: HandleGoTo(LizbethName, CraftState.AwaitKupo,   OnReachedLizbeth); break;
+            case CraftState.GoToLizbeth: HandleGoTo(LizbethName, CraftState.AwaitKupo,   _onReachedLizbeth); break;
             case CraftState.AwaitKupo:   HandleAwaitKupo();   break;
             case CraftState.KupoWrapUp:  HandleKupoWrapUp();  break;
             case CraftState.Shopping:
-                if (Plugin.ClientState.TerritoryType != DiademData.FirmamentTerritoryId) { Stop(); break; }
                 if (_shop.Tick()) EndShopping();
                 break;
             case CraftState.ReturnHome:  HandleReturnHome();  break;
@@ -485,11 +498,12 @@ public sealed class CraftingManager : IDisposable
         if (GameUiHelper.ClickTalk()) { _turnInStep = DateTime.UtcNow + TimeSpan.FromSeconds(0.8); return; }
 
         var have = ItemHelper.CountInInventory(_goal!.ItemName);
+        if (have < 0) return; // inventory not loaded yet
 
         // Incremental counting: every drop in the bag count is a completed
         // hand-in. Counting as we go (not at the end) survives the mid-turn-in
         // shopping interruption without losing progress.
-        if (have >= 0 && have < _turnInPrev)
+        if (have < _turnInPrev)
         {
             var delta = _turnInPrev - have;
             TurnInsTotal     += delta;
@@ -497,8 +511,9 @@ public sealed class CraftingManager : IDisposable
             _turnInPrev = have;
         }
 
-        if (have <= 0)
+        if (have == 0)
         {
+            _shopBlockedThisBatch = false;
             Plugin.ChatGui.Print(
                 $"[DiademGatherer] Turn-in complete ({TurnInsSinceKupo}/{_config.KupoEveryTurnIns} toward kupo).");
             EnterKupoStage(); // kupo → shop → home → next batch
@@ -508,7 +523,7 @@ public sealed class CraftingManager : IDisposable
         // Mid-turn-in scrip guard: near the 10k cap → pause here, go spend at
         // Enie, then walk back to Potkin and finish handing in.
         var scrips = GameUiHelper.SupplyScripCount();
-        if (scrips >= 0 && scrips >= _config.ScripDumpAt && ShopGoals.AnyPending(_config))
+        if (!_shopBlockedThisBatch && scrips >= 0 && scrips >= _config.ScripDumpAt && ShopGoals.AnyPending(_config))
         {
             Plugin.ChatGui.Print(
                 $"[DiademGatherer] Scrips at {scrips:N0} mid-turn-in — pausing to spend before the cap.");
@@ -606,24 +621,24 @@ public sealed class CraftingManager : IDisposable
         }
     }
 
+    private void FinishKupo(string why)
+    {
+        Plugin.Log.Information($"[Kupo] done ({why}) — clearing closing dialogue.");
+        if (GameUiHelper.LotteryOpen()) GameUiHelper.LotteryClose();
+        TurnInsSinceKupo = 0;
+        // After the last card, Lizbeth still has one closing Talk box open;
+        // it must be dismissed before the player is free to craft again.
+        _kupoWrapStep  = DateTime.MinValue;
+        _kupoWrapUntil = DateTime.UtcNow + TimeSpan.FromSeconds(2.5);
+        SetState(CraftState.KupoWrapUp);
+    }
+
     // Automated Kupo of Fortune:
     //   answer the "voucher required (N remaining)" prompt with Yes until N hits
-    //   the floor, scratching a weighted-random hexagon each time the board is
-    //   open with no prompt. Cell 0 is scratched at half weight (can't win top).
+    //   the floor, scratching a random hexagon (cells 1..3) each time the board
+    //   is open with no prompt.
     private void HandleAwaitKupo()
     {
-        void FinishKupo(string why)
-        {
-            Plugin.Log.Information($"[Kupo] done ({why}) — clearing closing dialogue.");
-            if (GameUiHelper.LotteryOpen()) GameUiHelper.LotteryClose();
-            TurnInsSinceKupo = 0;
-            // After the last card, Lizbeth still has one closing Talk box open;
-            // it must be dismissed before the player is free to craft again.
-            _kupoWrapStep  = DateTime.MinValue;
-            _kupoWrapUntil = DateTime.UtcNow + TimeSpan.FromSeconds(2.5);
-            SetState(CraftState.KupoWrapUp);
-        }
-
         if (TimeSinceEntered > KupoTimeout) { FinishKupo("timeout"); return; }
         if (_kupoPlays >= 60)               { FinishKupo("play cap"); return; }
         if (DateTime.UtcNow < _kupoStep) return;
@@ -694,7 +709,7 @@ public sealed class CraftingManager : IDisposable
         if (GameUiHelper.IsVisible("SelectString"))
         {
             Plugin.Log.Information("[Kupo] SelectString → 'Kupo'");
-            if (!GameUiHelper.SelectStringEntry("Kupo")) FinishKupo("no Kupo menu entry");
+            if (!GameUiHelper.SelectStringEntry("Kupo")) { FinishKupo("no Kupo menu entry"); return; }
             Progress();
             _kupoStep = DateTime.UtcNow + TimeSpan.FromSeconds(1.0);
             return;
@@ -734,6 +749,13 @@ public sealed class CraftingManager : IDisposable
         if (GameUiHelper.TryGetSelectYesnoText(out _))
         {
             GameUiHelper.ClickNo(); // decline any stray "play again?"
+            _kupoWrapStep  = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
+            _kupoWrapUntil = DateTime.UtcNow + TimeSpan.FromSeconds(2.5);
+            return;
+        }
+        if (GameUiHelper.IsVisible("SelectString"))
+        {
+            GameUiHelper.CloseAddon("SelectString");
             _kupoWrapStep  = DateTime.UtcNow + TimeSpan.FromSeconds(0.8);
             _kupoWrapUntil = DateTime.UtcNow + TimeSpan.FromSeconds(2.5);
             return;
@@ -832,7 +854,17 @@ public sealed class CraftingManager : IDisposable
         if (_turnInInterrupted)
         {
             _turnInInterrupted = false;
-            Plugin.ChatGui.Print("[DiademGatherer] Scrips spent — returning to Potkin to finish turning in.");
+            if (!_shop.MadeAnyPurchase)
+            {
+                _shopBlockedThisBatch = true;
+                Plugin.ChatGui.Print(
+                    "[DiademGatherer] Couldn't spend scrips at Enie (unaffordable or bags full) — " +
+                    "returning to Potkin to finish turning in.");
+            }
+            else
+            {
+                Plugin.ChatGui.Print("[DiademGatherer] Scrips spent — returning to Potkin to finish turning in.");
+            }
             SetState(CraftState.GoToPotkin);
         }
         else
@@ -857,8 +889,11 @@ public sealed class CraftingManager : IDisposable
             return;
         }
 
-        if (!_nav.IsBusy())
+        if (DateTime.UtcNow >= _actionAt && !_nav.IsBusy())
+        {
             _nav.MoveCloseTo(_homePos.Value, fly: false, range: 2f);
+            _actionAt = DateTime.UtcNow + TimeSpan.FromSeconds(1);
+        }
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────

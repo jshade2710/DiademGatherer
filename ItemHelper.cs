@@ -179,8 +179,10 @@ public static class ItemHelper
 
         try
         {
-            var item   = Plugin.DataManager.GetExcelSheet<LuminaItem>().GetRow(itemId);
-            var needed = item.ItemRepair.Value.Item.RowId;
+            var item = Plugin.DataManager.GetExcelSheet<LuminaItem>().GetRowOrDefault(itemId);
+            if (item == null || item.Value.ItemRepair.RowId == 0) return false;
+            var needed = item.Value.ItemRepair.Value.Item.RowId;
+            if (needed == 0) return false;
             foreach (var res in Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.ItemRepairResource>())
             {
                 if (res.Item.RowId < needed) continue;
@@ -205,10 +207,12 @@ public static class ItemHelper
         if (im == null) return -1;
 
         var total = 0;
+        var anyLoaded = false;
         foreach (var bag in PlayerBags)
         {
             var container = im->GetInventoryContainer(bag);
             if (container == null || !container->IsLoaded) continue;
+            anyLoaded = true;
             for (var i = 0; i < container->Size; i++)
             {
                 var slot = container->GetInventorySlot(i);
@@ -216,6 +220,7 @@ public static class ItemHelper
                     total += slot->Quantity;
             }
         }
+        if (!anyLoaded) return -1;
 
         // Cross-check with the game's own counter. It doesn't see collectables
         // (why we scan the bags above), but it does count normal items the bag
@@ -231,17 +236,19 @@ public static class ItemHelper
         if (im == null) return -1;
 
         var free = 0;
+        var anyLoaded = false;
         foreach (var bag in PlayerBags)
         {
             var container = im->GetInventoryContainer(bag);
             if (container == null || !container->IsLoaded) continue;
+            anyLoaded = true;
             for (var i = 0; i < container->Size; i++)
             {
                 var slot = container->GetInventorySlot(i);
                 if (slot != null && slot->ItemId == 0) free++;
             }
         }
-        return free;
+        return anyLoaded ? free : -1;
     }
 
     private static readonly string[] DiademBaits =

@@ -268,9 +268,13 @@ public sealed partial class RouteManager
 
         if (!Plugin.Condition[ConditionFlag.Mounted])
         {
-            _forceLanding = false;           // on foot — that's all we needed
-            _navIssued    = false;           // re-path from where we actually are
-            _gatherStep   = DateTime.UtcNow + TimeSpan.FromMilliseconds(150);
+            _forceLanding     = false;       // on foot — that's all we needed
+            _navIssued        = false;       // re-path from where we actually are
+            _pathBuilder.Reset();
+            _landAttemptSince = DateTime.MinValue;
+            _landedAt         = DateTime.MinValue;
+            _landPressAt      = DateTime.MinValue;
+            _gatherStep       = DateTime.UtcNow + TimeSpan.FromMilliseconds(150);
             return;
         }
 
@@ -279,9 +283,13 @@ public sealed partial class RouteManager
         if (DateTime.UtcNow > _forceLandDeadline)
         {
             Plugin.Log.Information($"{CurrentLabel}: force-land timed out; resuming approach.");
-            _forceLanding = false;
-            _navIssued    = false;
-            _navTarget    = null;
+            _forceLanding     = false;
+            _navIssued        = false;
+            _navTarget        = null;
+            _pathBuilder.Reset();
+            _landAttemptSince = DateTime.MinValue;
+            _landedAt         = DateTime.MinValue;
+            _landPressAt      = DateTime.MinValue;
             return;
         }
 
@@ -295,7 +303,7 @@ public sealed partial class RouteManager
         // landed us successfully every single time it ran.
         if (_forceLandSpot == null)
         {
-            var origin = _nativeNode?.Position ?? me.Position;
+            var origin = NativeNodeValid() ? _nativeNode!.Position : me.Position;
             var away   = me.Position - origin;
             away.Y = 0f;
             var dir = away.LengthSquared() > 0.25f
@@ -421,7 +429,9 @@ public sealed partial class RouteManager
     {
         if (_nativeNodeId == 0) return false;
         var o = Plugin.ObjectTable.SearchById(_nativeNodeId);
-        return o != null && o.IsTargetable;
+        if (o == null || !o.IsTargetable) return false;
+        _nativeNode = o;
+        return true;
     }
 
     // Approach + open the node, then work it. One waypoint = one node.
@@ -571,6 +581,7 @@ public sealed partial class RouteManager
                 _navCandidate++;
                 _navTarget = null;
                 _navIssued = false;
+                _pathBuilder.Reset();
                 _nav.Stop();
                 Plugin.Log.Information($"{CurrentLabel}: stalled at h={hSep:F1} — " +
                                  $"trying approach target #{_navCandidate}.");
@@ -597,7 +608,8 @@ public sealed partial class RouteManager
             // Once the ground leg of a combined path begins, land — GBR switches
             // vnavmesh to no-fly and presses dismount at exactly this point, so we
             // walk the final stretch on foot instead of hovering to the target.
-            if (_groundLegCount > 0 && Plugin.Condition[ConditionFlag.InFlight]
+            if (_groundLegCount > 0 && hSep <= LandingDistance + 20f
+                && Plugin.Condition[ConditionFlag.InFlight]
                 && _nav.Waypoints().Count <= _groundLegCount
                 && DateTime.UtcNow >= _landPressAt)
             {
@@ -700,8 +712,23 @@ public sealed partial class RouteManager
         // (its configured delay is 0 ms) — that's what keeps its cadence tight.
         if (!CanAct) return;
 
+        if (integrity <= 0) { FinishNativeNode(); return; }
+
+        // Buff cast but not yet confirmed by the server → hold until GP is spent,
+        // before scanning slots every frame.
+        if (_buffGpBefore > 0)
+        {
+            var gpNow = Plugin.ObjectTable.LocalPlayer?.CurrentGp ?? 0;
+            if (gpNow < _buffGpBefore || DateTime.UtcNow >= _buffWaitCap)
+                _buffGpBefore = 0; // buff is up (or we gave up) → gather now
+            else
+                return;
+        }
+
         var slots = GameUiHelper.GatheringItemSlots();
-        if (integrity <= 0 || slots.Count == 0) { FinishNativeNode(); return; }
+        // Window just opened and slots haven't populated yet — wait a tick rather
+        // than abandoning an intact node.
+        if (slots.Count == 0) return;
 
         // Gather the item the list wants at this node — nothing else. Pick the
         // wanted slot present and keep taking it until the node is spent; never a
@@ -735,9 +762,10 @@ public sealed partial class RouteManager
         {
             Plugin.Log.Debug($"{CurrentLabel}: GP proc (+{gpHere - _lastGp}) — re-casting buffs.");
             _castThisNode.Clear();
-            _precastDone  = false;   // burst nodes run the whole priority again
-            _gatherBuffed = false;   // normal nodes get Bountiful again
-            _nextCastAt   = DateTime.MinValue;
+            _precastDone    = false;   // burst nodes run the whole priority again
+            _gatherBuffed   = false;   // normal nodes get Bountiful again
+            _nextCastAt     = DateTime.MinValue;
+            _lastBuffCastAt = DateTime.UtcNow;
         }
         _lastGp = gpHere;
 
@@ -745,6 +773,8 @@ public sealed partial class RouteManager
         if (burst && !_precastDone)
         {
             if (DateTime.UtcNow < _gatherStep) return;
+            if (_lastBuffCastAt == DateTime.MinValue)
+                _lastBuffCastAt = DateTime.UtcNow;
             if (CastNodeBuffs())
             {
                 if (_skills.BurstList.All(_castThisNode.Contains)) _precastDone = true;
@@ -786,16 +816,6 @@ public sealed partial class RouteManager
             // Nothing to cast (GP too low) → gather this instant, no pause.
         }
 
-        // Buff cast but not yet confirmed by the server → hold until GP is spent.
-        if (_buffGpBefore > 0)
-        {
-            var gpNow = Plugin.ObjectTable.LocalPlayer?.CurrentGp ?? 0;
-            if (gpNow < _buffGpBefore || DateTime.UtcNow >= _buffWaitCap)
-                _buffGpBefore = 0; // buff is up (or we gave up) → gather now
-            else
-                return;
-        }
-
         GameUiHelper.GatherSlot(pick);
         _gatherBuffed = false;
         if (!burst && _skills.BountifulSkill != null)
@@ -822,31 +842,7 @@ public sealed partial class RouteManager
         if (GameUiHelper.GatheringOpen() && GameUiHelper.GatheringIntegrity() > 0)
             GameUiHelper.CloseAddon("Gathering");
 
-        _nativeNode           = null;
-        _nativeNodeId         = 0;
-        _gatherBuffed         = false;
-        _gatherPending        = false;
-        _lastGp               = 0;
-        _gatherStarted        = false;
-        _buffGpBefore         = 0;
-        _navIssued            = false;
-        _navTarget            = null;
-        _spotLearned          = false;
-        _navCandidate         = 0;
-        _forceLanding         = false;
-        _forceLandSpot        = null;
-        _landPressAt          = DateTime.MinValue;
-        _landAttemptSince     = DateTime.MinValue;
-        _approachSince        = DateTime.UtcNow;
-        _landedAt             = DateTime.MinValue;
-        _wasInFlight          = false;
-        _wasMounted           = false;
-        _groundLegCount       = 0;
-        _pathBuilder.Reset();
-        _navBestH             = float.MaxValue;
-        _navStallSince        = DateTime.MinValue;
-        _navRetryAt           = DateTime.MinValue;
-        _gatherCap            = DateTime.MinValue;
+        ResetNativeGatherState();
 
         if (_config.UseAuger)
         {

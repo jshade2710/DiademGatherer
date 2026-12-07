@@ -38,8 +38,8 @@ public sealed class CombinedPathBuilder
     {
         _stage = Stage.Idle;
         _task  = null;
-        _groundPath = new List<Vector3>();
-        Path = new List<Vector3>();
+        _groundPath.Clear();
+        Path.Clear();
         GroundLegCount = 0;
         _splitIndex = 0;
     }
@@ -136,7 +136,9 @@ public sealed class CombinedPathBuilder
         var disc = half * half - c;
         if (disc < 0) return a;
 
-        var t = Math.Clamp(-half + MathF.Sqrt(disc), 0f, len);
+        // `a` is outside `radius` (c > 0) and `b` is inside (f(len) <= 0), so
+        // the entry intersection on segment a→b is the smaller root (-half - sqrt).
+        var t = Math.Clamp(-half - MathF.Sqrt(disc), 0f, len);
         return a + dir * t;
     }
 }
